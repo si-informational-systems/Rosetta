@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="TestDomain.fs" />
+    <Compile Include="PolicyRunnerTests.fs" />
+    <Compile Include="PoliciesRegistrationTests.fs" />
+    <Compile Include="PoliciesHealthTests.fs" />
+    <Compile Include="TestKitTests.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.1" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SI.Rosetta.Policies\SI.Rosetta.Policies.fsproj" />
+    <ProjectReference Include="..\SI.Rosetta.Policies.HostBuilder\SI.Rosetta.Policies.HostBuilder.fsproj" />
+    <ProjectReference Include="..\SI.Rosetta.Policies.TestKit\SI.Rosetta.Policies.TestKit.fsproj" />
+  </ItemGroup>
+
+</Project>

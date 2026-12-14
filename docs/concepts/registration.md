@@ -1,6 +1,6 @@
 ---
 title: Registration
-description: Registering Aggregates, the Outbox and Projections on any .NET host, from F# or C#.
+description: Registering Aggregates, the Outbox, Policies and Projections on any .NET host, from F# or C#.
 ---
 
 # Registration
@@ -30,7 +30,7 @@ Host.CreateDefaultBuilder(args)
 |> fun builder -> builder.Build().Run()
 ```
 
-> Both namespaces define the `KurrentDB`/`RavenDB`/`MongoDB`/`PostgreSQL` marker types. If one host registers both Aggregates and Projections, qualify them (e.g. `SI.Rosetta.Projections.HostBuilder.RavenDB`).
+> Each HostBuilder namespace defines its own `KurrentDB`/`RavenDB`/`MongoDB`/`PostgreSQL` marker types (`SI.Rosetta.Policies.HostBuilder` only `KurrentDB`). If one host registers Aggregates with Policies or Projections, qualify them (e.g. `SI.Rosetta.Projections.HostBuilder.RavenDB`, `SI.Rosetta.Policies.HostBuilder.KurrentDB`).
 
 **C#**
 
@@ -77,8 +77,9 @@ services.AddProjectionsWith<KurrentDB, RavenDB>(configuration, typeof(PersonProj
 | `UseOutboxPublisher<TPublisher>` | the Outbox's events are [published](outbox.md#publishing-the-events) with your `IOutboxPublisher` | the Outbox's |
 | `UseProjectionsWith<TEventRepository, TProjectionsStore>` | Projections | `KurrentDB` → `RavenDB`, `MongoDB`, `PostgreSQL` |
 | `UseProjectionsWith<TEventRepository, TNoSqlStore, TSqlStore>` | Projections into documents and tables at once | `KurrentDB` → `RavenDB` or `MongoDB`, and `PostgreSQL` |
+| `UsePolicies<TEventRepository>` | [Policies](policies.md) and their handlers | `KurrentDB` |
 
-Each `Use…` has an `Add…` counterpart for `IServiceCollection`, and each can be used once per service collection. The stores are a closed set: only Rosetta's own `KurrentDB`, `RavenDB`, `MongoDB` and `PostgreSQL` compile as store arguments (the marker types can't be inherited). Given an assembly, Rosetta finds the Aggregate Handlers, Projections and Projection Handlers in it and registers them.
+Each `Use…` has an `Add…` counterpart for `IServiceCollection` (`UsePolicies` has `AddPolicies`), and each can be used once per service collection. The stores are a closed set: only Rosetta's own `KurrentDB`, `RavenDB`, `MongoDB` and `PostgreSQL` compile as store arguments (the marker types can't be inherited). Given an assembly, Rosetta finds the Aggregate Handlers, Policies, Policy Handlers, Projections and Projection Handlers in it and registers them.
 
 ## Naming the Handlers and Projections
 
@@ -92,6 +93,9 @@ builder.UseAggregatesWith<KurrentDB, RavenDB>(fun aggregates ->
 builder.UseProjectionsWith<KurrentDB, MongoDB>(fun projections ->
     projections.Projection<PersonProjection, PersonEvents>()      // with the Handlers its IAmHandledBy declare
     projections.FromAssemblyOf<OrganizationProjection>()) |> ignore   // and every Projection in that assembly
+
+builder.UsePolicies<KurrentDB>(fun policies ->
+    policies.Policy<VoucherPolicy>()) |> ignore                     // with the handlers its IAmHandledBy declare
 ```
 
 ```csharp
@@ -105,9 +109,10 @@ services.AddProjectionsWith<KurrentDB, RavenDB>(configuration, projections =>
 |---|---|
 | `aggregates.Handler<THandler>()` | the Aggregate Handler, under its marker interface (its first interface that isn't `IAggregateHandler`). One without a marker interface fails when it's registered |
 | `projections.Projection<TProjection, TEvents>()` | the Projection, and the Projection Handlers it declares with `IAmHandledBy`. A Projection of another events DU doesn't compile. With `[<DisabledProjection>]` it doesn't run, even when it's named |
-| `….FromAssemblyOf<T>()`, `….FromAssembly(assembly)` | everything in the assembly, as when the assembly is passed: every Aggregate Handler, or every active Projection, every Projection Handler and every Custom Projection |
+| `policies.Policy<TPolicy>()` | the Policy, and the Policy Handlers it declares with `IAmHandledBy`. One without `[<ReactsTo>]` or without a handler fails when it's named |
+| `….FromAssemblyOf<T>()`, `….FromAssembly(assembly)` | everything in the assembly, as when the assembly is passed: every Aggregate Handler, every Policy and Policy Handler, or every active Projection, every Projection Handler and every Custom Projection |
 
-Whatever is both named and found in an assembly is registered once. A named Projection is created without reflection over its events DU. A named Projection of a [Custom Projection](custom-projections.md) DU also creates its Custom Projection, with the stream constants found in the Projection's assembly. These overloads are methods on `IHostApplicationBuilder`, `IHostBuilder` and `IServiceCollection` (in F# too, with method syntax). Inside the function, `aggregates.HandlerTypes` and `projections.ProjectionTypes`/`HandlerTypes` list what will be registered.
+Whatever is both named and found in an assembly is registered once. A named Projection is created without reflection over its events DU. A named Projection of a [Custom Projection](custom-projections.md) DU also creates its Custom Projection, with the stream constants found in the Projection's assembly. These overloads are methods on `IHostApplicationBuilder`, `IHostBuilder` and `IServiceCollection` (in F# too, with method syntax). Inside the function, `aggregates.HandlerTypes`, `policies.PolicyTypes`/`HandlerTypes` and `projections.ProjectionTypes`/`HandlerTypes` list what will be registered.
 
 ## What registration adds
 
@@ -117,15 +122,17 @@ Whatever is both named and found in an assembly is registered once. A named Proj
 | `UseOutboxWith<…>` | the `IOutbox` for the store; the repositories record PublishedEvents in it |
 | `UseOutboxPublisher<TPublisher>` | `TPublisher` as the singleton `IOutboxPublisher`, and the hosted service that publishes the Outbox with it |
 | `UseProjectionsWith…` | one `KurrentDBClient` and `KurrentDBProjectionManagementClient`, the read model store (`INoSqlStore` and/or `ISqlStore`), its checkpoint store and per-event unit of work, every Projection Handler as a transient by its concrete type, the hosted service that runs the Projections, and the custom JavaScript projections (owned by the host's `ApplicationName`: see [Custom Projections](custom-projections.md#which-projections-an-application-owns)) |
+| `UsePolicies<KurrentDB>` | one `KurrentDBClient` and `KurrentDBPersistentSubscriptionsClient`, every Policy Handler as a transient by its concrete type, `PolicyStatuses` and `PolicyRetries`, and the hosted service that runs the Policies |
 | `AddHealthChecks().AddRosettaProjections()` | the `rosetta-projections` health check |
+| `AddHealthChecks().AddRosettaPolicies()` | the `rosetta-policies` health check |
 
 - Services the app registered **before** Rosetta are kept: your own `KurrentDBClient` singleton, or RavenDB
   `IDocumentStore`, is used instead of Rosetta's.
 - With PostgreSQL, the Aggregates, the Outbox and the Projections of one host share Rosetta's one connection pool
   (`PostgreSqlDatabase`), from the `PostgreSQL` section.
 - `IEventUpcaster`s are taken from DI: register them (as singletons) in every service that reads the events.
-- Each kind (Aggregates, Outbox, Outbox publisher, Projections) can be added once per service collection; a second
-  call fails.
+- Each kind (Aggregates, Outbox, Outbox publisher, Policies, Projections) can be added once per service collection; a
+  second call fails.
 - The three-store form (`UseProjectionsWith<KurrentDB, RavenDB|MongoDB, PostgreSQL>`) exists as methods only: on
   `IHostApplicationBuilder` (with an assembly or a registration function), on `IHostBuilder` (with a registration
   function) and `AddProjectionsWith` on `IServiceCollection`. There's no curried F# function for it.
@@ -136,5 +143,42 @@ Whatever is both named and found in an assembly is registered once. A named Proj
   DI: each sets its own in its constructor (see [Conflicts](aggregates.md#conflicts)).
 - A plain `IServiceCollection` must also provide logging, `IHostApplicationLifetime` and `IConfiguration` for the
   Projections (a generic host does).
-- Both namespaces (`SI.Rosetta.Aggregates.HostBuilder`, `SI.Rosetta.Projections.HostBuilder`) define store marker
-  types. In a host that registers both, qualify them, or open one namespace per file.
+- The namespaces (`SI.Rosetta.Aggregates.HostBuilder`, `SI.Rosetta.Policies.HostBuilder`,
+  `SI.Rosetta.Projections.HostBuilder`) each define store marker types. In a host that registers more than one kind,
+  qualify them, or open one namespace per file.
+
+## Policies
+
+[Policies](policies.md) run in the domain service, next to the Aggregates. `UsePolicies` takes the event store, and an
+assembly or the Policies to run:
+
+```fsharp
+open SI.Rosetta.Aggregates.HostBuilder
+open SI.Rosetta.Policies.HostBuilder
+
+let builder = Host.CreateApplicationBuilder(args)
+builder.UseAggregatesWith<SI.Rosetta.Aggregates.HostBuilder.KurrentDB, RavenDB>(typeof<ReservationAggregateHandler>.Assembly) |> ignore
+builder.UsePolicies<SI.Rosetta.Policies.HostBuilder.KurrentDB>(typeof<VoucherPolicy>.Assembly) |> ignore
+builder.Services.AddHealthChecks().AddRosettaPolicies() |> ignore
+builder.Build().Run()
+```
+
+```csharp
+using Policies = SI.Rosetta.Policies.HostBuilder;
+
+builder.UsePolicies<Policies.KurrentDB>(policies =>
+    policies.Policy<VoucherPolicy>());
+services.AddPolicies<Policies.KurrentDB>(configuration, typeof(VoucherPolicy).Assembly);
+```
+
+- Given an assembly, Rosetta finds every Policy and every Policy Handler in it; a named Policy brings the handlers it
+  declares with `IAmHandledBy`. Each handler is registered once, as a transient by its concrete type, and resolved for
+  every event: register the services it takes.
+- Every Policy has a `[<ReactsTo>]`, at least one handler, and a group of its own on its stream: registration fails
+  otherwise.
+- `PolicyRetries` is registered with `TryAddSingleton`: register your own first to change it.
+- Registering policies brings no Projections, and no Aggregates: `SI.Rosetta.Policies.HostBuilder` depends on
+  `SI.Rosetta.Policies`, its KurrentDB subscription and `SI.Rosetta.Persistence.KurrentDB` only.
+- Starting the host fails when a handler can't be created from DI (a dependency that isn't registered).
+- The F# curried forms are `UsePolicies<KurrentDB> hostBuilder assembly` and
+  `AddPolicies<KurrentDB> services configuration assembly`.

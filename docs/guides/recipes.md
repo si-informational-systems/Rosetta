@@ -33,10 +33,11 @@ Nothing else: the host's registration finds the new handler in the assembly.
 
 1. Add the record (with `[<EventType("TheName")>]`) and the case to `{X}Events`.
 2. Apply it in the state's `ApplyEvent`.
-3. Handle it in every Projection of that stream, or mark the Projections that don't need it `[<SkipUnknownEvents>]`.
+3. Handle it in every Projection of that stream, or mark the Projections that don't need it `[<SkipUnknownEvents>]`,
+   and react to it in the Policies that should.
 4. If a Custom Projection should link it, add a case for it to the Custom Projection's DU.
-5. **Deploy the Projections before the Aggregates.** A Projection that meets an event its deployed DU doesn't know
-   stops (unless `[<SkipUnknownEvents>]`).
+5. **Deploy the Projections and Policies before the Aggregates.** A Projection that meets an event its deployed DU
+   doesn't know stops (unless `[<SkipUnknownEvents>]`); a Policy skips it, and never reacts to it.
 
 ## Change an event that's already stored
 
@@ -94,7 +95,8 @@ reproduces the same state.
 
 ## Handle commands from a message bus
 
-The message handler resolves a **fresh** Aggregate Handler for each attempt (they're transient and hold the last
+Commands come on the bus from the API, other services, or [Policies](../concepts/policies.md) sending them with
+`bus.SendLocal`. The message handler resolves a **fresh** Aggregate Handler for each attempt (they're transient and hold the last
 command's `PublishedEvents`), treats a `DomainException` as an outcome, and retries a `ConcurrencyException`. The
 handler has already run the command again at once, 3 times (see [Conflicts](../concepts/aggregates.md#conflicts)), so
 what reaches this loop is a hot Aggregate: it backs off longer before trying again.
@@ -133,6 +135,24 @@ with :? DomainException as rejected ->
     ()
 // anything else propagates, and the bus redelivers the message
 ```
+
+## React to an event with a command
+
+"When a group's reservation is made, issue a voucher" is a [Policy](../concepts/policies.md), in the domain service:
+
+1. A `{Name}Policy` inheriting `Policy<{X}Events>`, with `[<ReactsTo("$ce-{Plural}")>]` and an
+   `IAmHandledBy<{Name}PolicyHandler, {X}Events>`.
+2. The `{Name}PolicyHandler`, an `IPolicyHandler<{X}Events>`: it matches the events it reacts to and sends the command
+   to the bus (`bus.SendLocal`, with `origin.CommandId 0` as the message id), or runs it on the Aggregate Handler, with
+   ids derived from the event. See [Handlers](../concepts/policies.md#handlers).
+3. `builder.UsePolicies<KurrentDB>(typeof<VoucherPolicy>.Assembly)` next to the Aggregates, and `AddRosettaPolicies()`
+   with the health checks. Register what the handler takes (the bus).
+4. A test with the Policies TestKit and a fake bus: `do! this.Given(event)`, then assert on what the bus was sent.
+
+It reacts to the events stored from its first start on. To act on the ones before, send their commands once, from a
+migration.
+
+Its commands reach the bus as any other: the bus's handler runs them as above.
 
 ## Map business errors to HTTP
 

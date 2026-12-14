@@ -25,8 +25,20 @@ Messages are quoted as Rosetta writes them; `{…}` stands for the names in your
   `using Stores = SI.Rosetta.Aggregates.HostBuilder;` and write `Stores.KurrentDB`. See [C#](csharp.md).
 
 **`KurrentDB` (or `RavenDB`) is ambiguous** (F#)
-: Both `SI.Rosetta.Aggregates.HostBuilder` and `SI.Rosetta.Projections.HostBuilder` define the markers. Qualify them in a
-  host that opens both.
+: `SI.Rosetta.Aggregates.HostBuilder`, `SI.Rosetta.Policies.HostBuilder` and `SI.Rosetta.Projections.HostBuilder` each
+  define the markers. Qualify them in a host that opens more than one
+  (`UsePolicies<SI.Rosetta.Policies.HostBuilder.KurrentDB>(…)`).
+
+**FS0366 "No implementation was given for 'abstract IPolicyOf.EventsType…'"** on an `IAmHandledBy` line of a Policy
+: The handler handles another events DU than the Policy's. Use `IAmHandledBy<Handler, ThePolicysEvents>` with a handler
+  of `IPolicyHandler<ThePolicysEvents>`.
+
+**FS0001 "The type '{Handler}' is not compatible with the type 'IPolicyHandler<'a>'"** (or `'IProjectionHandler<'a>'`), with FS0909, on an `IAmHandledBy` line
+: The file opens both `SI.Rosetta.Projections` and `SI.Rosetta.Policies`, which both define `IAmHandledBy`, and F# takes
+  the one opened last: the Projection declares the Policies' one, or the Policy the Projections'. A handler that
+  implements both interfaces gets FS0366 "No implementation was given for 'abstract IPolicyOf.EventsType…'" (or
+  `IProjectionOf`) instead. Declare Projections and Policies in files of their own, or qualify it
+  (`SI.Rosetta.Policies.IAmHandledBy<…>`).
 
 ## At registration (startup)
 
@@ -67,6 +79,23 @@ Messages are quoted as Rosetta writes them; `{…}` stands for the names in your
 
 **"The outbox ({Type}) can't be published by UseOutboxPublisher: it doesn't implement IOutboxRelayStore. …"**
 : A custom `IOutbox` is registered. Implement `IOutboxRelayStore` on it too, or publish it yourself.
+
+**"Policy {Policy} has no [<ReactsTo("…")>]: name the stream it reacts to, …"**
+: Every policy needs one `[<ReactsTo("$ce-…")>]`.
+
+**"Policies {A} and {B} are in the same group {Group} of {Stream}, so each would react to only some of its events: …"**
+: Two policies of one application can't share a persistent subscription group: give one its own
+  `[<ReactsTo("…", Group = "…")>]`.
+
+**"Policies can only be added once: by `UsePolicies` or `AddPolicies`."**
+: Register every policy in one `UsePolicies`, naming several or several assemblies.
+
+**"Policy {Policy} declares no handler: add an IAmHandledBy<Handler, {Events}> for each handler that reacts to its events."**
+: Declare the Policy's handlers on it.
+
+**"Policy {Name}'s {Handler} can't be created from DI: …"** (when the host starts)
+: A service the handler takes isn't registered. Register it: the application doesn't start without it, rather than
+  parking every event.
 
 ## When a command runs
 
@@ -162,6 +191,34 @@ Messages are quoted as Rosetta writes them; `{…}` stands for the names in your
 
 **A composite-key read model passes the TestKit but fails in RavenDB/MongoDB**
 : Document stores key by `Id` only. Give document read models a single string `Id`.
+
+## When a Policy runs
+
+**A policy doesn't react to events stored before it was deployed**
+: By design: its group starts from the stream's end when it's created. Send the commands for past events once, from a
+  migration. See [Greenfield](../concepts/policies.md#greenfield).
+
+**A policy reacts to only some events of its stream**
+: Another consumer shares its group: another instance of the service (as intended), or another application with a policy
+  of the same name on the same stream. Give the other one its own `Group`. Or its DU has no case for the others: they're
+  `SKIPPED`.
+
+**"Policy {Name} PARKED {EventType} {EventId} (…): {Handler} failed on it {Attempts} times. …"**
+: The handler threw every time (the exception is in the log, with each attempt's Warning). Fix the cause, then replay the
+  parked events (KurrentDB's *Replay Parked Messages* on the group, or `ReplayParkedMessagesToStreamAsync`). A
+  `DomainException` from a command is better handled in the handler, as an outcome.
+
+**"Policy {Name} PARKED {EventType} {EventId} (…): it can't be read as {EventsType}. …"**
+: The event's data doesn't fit its record, or an upcaster threw. Fix the record or add an upcaster, then replay it.
+
+**The same command is sent twice**
+: Delivery is at least once: an event is handled again when a later handler of the Policy failed, when the application
+  stopped before acknowledging it, when KurrentDB restarted before its checkpoint, or when its retries outlasted the
+  group's 30 s message timeout. Make the handler and the command idempotent, and dedupe messages on
+  `origin.CommandId index`.
+
+**"Policy {Name} on stream {Stream} DROPPED. …"** / **"… is FAULTED: …"**
+: KurrentDB is unreachable, or the group was deleted (it's created again, from the stream's end). It retries on its own.
 
 ## When the Outbox publishes
 

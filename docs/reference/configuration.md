@@ -9,7 +9,7 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 
 | Key | Required | Default | |
 |---|---|---|---|
-| `KurrentDB:ConnectionString` | with KurrentDB | — | `kurrentdb://host:2113?tls=false`; also used for the HTTP API |
+| `KurrentDB:ConnectionString` | with KurrentDB | — | `kurrentdb://host:2113?tls=false`; also used for the HTTP API and the Policies' persistent subscriptions |
 | `KurrentDB:CustomProjectionsOwner` | no | the host's `ApplicationName`, else the entry assembly's name | whose [Custom Projections](../concepts/custom-projections.md#which-projections-an-application-owns) these are: only its own are deleted |
 | `RavenDB:Urls` | with RavenDB | — | `;`-separated |
 | `RavenDB:DatabaseName` | with RavenDB | — | created when missing |
@@ -37,6 +37,10 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 | An event's conflict retries (`ConcurrencyException`, a store's write conflict or deadlock) | 3 at once, each after a random 1 to 50 ms, before the backoff | every Projection: register a `ConflictRetries` (`ConflictRetries.None` = off) |
 | Projection resubscription backoff | 1, 2, 4, 8, 16, then 30 s | register a `ProjectionRetries` before `UseProjectionsWith` |
 | Failures in a row before Faulted | 5 | `ProjectionRetries.FailuresBeforeFaulted` |
+| A Policy's event retries (one of its handlers threw; every handler runs again), before it's parked | 3, after 1, 2 and 4 s | register a `PolicyRetries` before `UsePolicies` (`Retries`, `InitialDelay`, `MaxDelay`) |
+| Policy resubscription backoff | 1, 2, 4, 8, 16, then 30 s; Faulted from the 5th drop in a row | `PolicyRetries.InitialDelay`, `MaxDelay`, `FailuresBeforeFaulted` |
+| A Policy's persistent subscription group, when Rosetta creates it | from the stream's end (fixed), links resolved, `checkPointLowerBound` 1, KurrentDB's defaults otherwise (message timeout 30 s, 10 retries, round robin) | in KurrentDB, once it exists |
+| Events a Policy holds at a time | 1 | — |
 | PostgreSQL preparation retries (database booting) | 1, 2, 4, 8, 16, 30 s (about a minute) | — |
 | Store retries outside a Projection's transaction | RavenDB 3 × 100 ms, MongoDB 3 × 50 ms, PostgreSQL 3 × 100 ms, on transient errors | — |
 | MongoDB commit retries | 3 attempts on `UnknownTransactionCommitResult` | — |
@@ -44,7 +48,7 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 | KurrentDB HTTP API timeout (Custom Projection definitions and deletions) | 10 s | — |
 | Outbox publisher lease | 30 s, renewed before every batch; others check every 15 s | `OutboxOptions.PublishLeaseDuration` |
 | Outbox publisher retries | 1, 2, 4, 8, 16, then 30 s; Critical at the 5th failure in a row | — |
-| Health check name | `rosetta-projections` | `AddRosettaProjections(name, tags)` |
+| Health check name | `rosetta-projections`, `rosetta-policies` | `AddRosettaProjections(name, tags)`, `AddRosettaPolicies(name, tags)` |
 | Option format written in events | `Plain` (the value or `null`) | `EventEncoding.WriteOptionsAs <- OptionFormat.Newtonsoft` |
 
 ## Names Rosetta derives
@@ -58,6 +62,9 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 | State-based table (PostgreSQL) | snake_case plural of the state type, or `[<Table>]` | `PersonAggregateState` → `person_aggregate_states` |
 | Projection name | Projection type name without "Projection" | `PersonProjection` → `Person` |
 | Checkpoint id | `Checkpoints-{Projection}` | `Checkpoints-Person` |
+| Policy name | Policy type name without "Policy" | `VoucherPolicy` → `Voucher` |
+| Policy's persistent subscription group | the Policy's name, or `[<ReactsTo(…, Group = "…")>]` | `Voucher` on `$ce-Reservations` |
+| Policy's parked events | KurrentDB's `$persistentsubscription-{Stream}::{Group}-parked` | `$persistentsubscription-$ce-Reservations::Voucher-parked` |
 | Document read model collection (MongoDB) | pluralized type name | `Person` → `People` |
 | PostgreSQL table | snake_case plural of the type, or `[<Table>]` | `AreaHour` → `area_hours` |
 | PostgreSQL column | snake_case of the field, or `[<Column>]` | `SessionDate` → `session_date` |

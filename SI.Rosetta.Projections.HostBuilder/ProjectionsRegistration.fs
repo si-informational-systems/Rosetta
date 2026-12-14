@@ -20,8 +20,7 @@ module ProjectionsExtractor =
 
     /// The handlers the projection type declares with IAmHandledBy
     let internal DeclaredHandlerTypesOf (projectionType: Type) =
-        projectionType.GetInterfaces()
-        |> Array.filter (fun i -> i.IsGenericType && i.GetGenericTypeDefinition() = typedefof<IAmHandledBy<_, _>>)
+        DeclaredInterfaces.Of typedefof<IAmHandledBy<_, _>> projectionType
         |> Array.map (fun i -> i.GetGenericArguments().[0])
 
     let RegisterProjectionHandlers (services: IServiceCollection, assembly: Assembly) =

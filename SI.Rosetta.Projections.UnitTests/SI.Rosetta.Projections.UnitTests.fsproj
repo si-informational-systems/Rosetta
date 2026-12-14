@@ -16,6 +16,7 @@
     <Compile Include="ObjectComparerTests.fs" />
     <Compile Include="TestKitProjectionStoreTests.fs" />
     <Compile Include="ProjectionTests.fs" />
+    <Compile Include="HandlerOrderTests.fs" />
     <Compile Include="ProjectionUnitOfWorkTests.fs" />
     <Compile Include="ConflictRetryTests.fs" />
     <Compile Include="ProjectionReadModelsTests.fs" />

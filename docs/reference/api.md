@@ -103,6 +103,8 @@ see [Conflicts](../concepts/aggregates.md#conflicts)) and by every Projection (o
 `PluralizeName: string -> string` (Pluralize.NET; used for MongoDB collection names), `IsUnion`, `GetUnionCaseType`.
 `TypeKeys` (`PropertiesOf`, `KeyPropertiesOf`, `KeyOf`, `ValuesOf`): the properties a type is stored by and its key
 (its `[<Key>]` properties in order, or `Id`), for read models and PostgreSQL Aggregate states.
+`DeclaredInterfaces.Of genericDefinition type` *(infrastructure)*: the type's constructions of an interface
+(`IAmHandledBy<_, _>`) in the order it declares them, also for F# types, whose interfaces .NET lists last declared first.
 
 ## SI.Rosetta.Aggregates
 
@@ -256,6 +258,86 @@ record back into its events union (resolved once per name), as the publisher doe
 *(infrastructure, Aggregates.HostBuilder)* is the hosted service `UseOutboxPublisher` registers: `OutboxRelay(outbox,
 publisher, upcasters, options, logger)`, or without upcasters.
 
+## SI.Rosetta.Policies
+
+*Package `SI.Rosetta.Policies`.* See [Policies](../concepts/policies.md).
+
+### Declaring a Policy
+
+```fsharp
+[<AbstractClass>]
+type Policy<'TEvents when 'TEvents :> IAggregateEvents>()   // inherit it; Rosetta never instantiates yours
+
+type IAmHandledBy<'THandler, 'TEvents when 'THandler :> IPolicyHandler<'TEvents>> =
+    inherit IPolicyOf<'TEvents>                  // one per handler, in run order; at least one
+
+type IPolicyHandler<'TEvents when 'TEvents :> IAggregateEvents> =
+    abstract Handle: event: 'TEvents * origin: PolicyOrigin -> Task
+
+[<AttributeUsage(AttributeTargets.Class)>]
+type ReactsTo(stream: string) =                  // required, exactly one
+    member Stream: string
+    member Group: string with get, set           // the persistent subscription group; null: the policy's name
+
+type PolicyOrigin =
+    { Policy: string                             // the policy's name
+      Handler: string                            // the handler's type name
+      EventType: string                          // the event's stored name
+      EventId: Guid                              // the stored event's id
+      Stream: string                             // the event's own stream (its Aggregate's id)
+      Position: uint64 }                         // its position in Stream (event number), from 0
+    member CommandId: index: int -> Guid         // the same for the same policy, handler, event and index
+```
+
+`SI.Rosetta.Policies.IAmHandledBy` has the name of the Projections' one: in a file that opens both namespaces, the one
+opened last is used, and a declaration with the other one's fails to compile (FS0001, or FS0366 for a handler of both
+kinds). `IPolicy` (a marker) and `IPolicyOf<'TEvents>` (`EventsType`) are what `Policy<'TEvents>`
+implements. The event is acknowledged once every handler has returned. When one throws, the event is handled again by
+every handler, from the first (a new DI scope each time), and parked once the retries run out.
+
+### Retries and statuses
+
+```fsharp
+type PolicyRetries =
+    { Retries: int                               // an event's attempts after the first, before it's parked
+      InitialDelay: TimeSpan                     // doubled for each retry
+      MaxDelay: TimeSpan
+      FailuresBeforeFaulted: int }               // drops in a row
+    static member Default: PolicyRetries         // 3, 1 s, 30 s, 5: an event after 1, 2, 4 s; a drop 1, 2, 4, 8, 16, 30 s
+    member Delay: attempt: int -> TimeSpan
+
+[<RequireQualifiedAccess>]
+type PolicyState = Starting | Running | Retrying | Faulted
+
+type PolicyStatuses() =                          // a singleton
+    member All: IReadOnlyList<PolicyStatus>
+    member TryFind: name: string -> PolicyStatus option
+    [<CLIEvent>] member StateChanged: IEvent<PolicyStatus>
+
+type PolicyStatus =                              // read-only
+    member Name: string
+    member Stream: string
+    member Group: string
+    member State: PolicyState
+    member ConsecutiveFailures: int              // drops in a row
+    member LastError: string
+    member Parked: int64                         // events parked since the application started
+    member Since: DateTimeOffset
+```
+
+Register your own `PolicyRetries` before `UsePolicies` to change them.
+
+### Infrastructure
+
+`PolicyTypes` (`IsPolicy`, `IsPolicyHandler`, `NameOf`, `EventsTypeOf`, `HandlerTypesOf`, `InfoOf`, `In`,
+`HandlerTypesIn`, `CheckOneGroupEach`) and `PolicyInfo` (`Name`, `Stream`, `Group`): what a policy type declares. `IPolicySubscription<'TEvents>` (`RunAsync(handle, subscribed,
+cancellationToken)`: delivers `PolicyDelivery`s, `Read` as `PolicyEventRead.Event`, `Unknown` or `Unreadable`, and
+settles each as the `PolicyOutcome` says: `Handled`, `Skipped` or `Parked`) and `IPolicySubscriptionFactory`: another
+event store plugs in there. `PolicyRunner<'TEvents>(policy, handlerTypes, services, subscription, retries, statuses,
+logger)` (`HandleAsync`, `RunAsync`, `Status`) runs a policy over its subscription;
+`PolicyRunners.CreateAsync(policyType, services)` creates one from DI, failing when a handler can't be created. In `SI.Rosetta.Policies.KurrentDB`: `KurrentDBPolicySubscription<'TEvents>` and
+`KurrentDBPolicySubscriptionFactory(loggerFactory, client, subscriptions, upcasters)`.
+
 ## SI.Rosetta.Projections
 
 *Package `SI.Rosetta.Projections`.*
@@ -397,6 +479,29 @@ type AggregatesRegistration =
 F# also has curried functions on `IHostBuilder` (`UseAggregatesWith<…> builder assembly`) and `IServiceCollection`
 (`AddAggregatesWith<…> services configuration assembly`). See [Registration](../concepts/registration.md).
 
+## SI.Rosetta.Policies.HostBuilder
+
+| Member | On | |
+|---|---|---|
+| `UsePolicies<KurrentDB>` | `IHostApplicationBuilder`, `IHostBuilder` | the Policies and their handlers (transients) |
+| `AddPolicies<KurrentDB>(configuration, …)` | `IServiceCollection` | the same |
+| `AddRosettaPolicies(?name, ?tags)` | `IHealthChecksBuilder` | the health check, `rosetta-policies` by default |
+
+Each takes an `Assembly` or an `Action<PoliciesRegistration>`:
+
+```fsharp
+type PoliciesRegistration =
+    member Policy<'TPolicy> : unit -> unit            // with the handlers its IAmHandledBy declare; fails without [<ReactsTo>] or a handler
+    member FromAssembly: Assembly -> unit             // every policy and policy handler in it
+    member FromAssemblyOf<'T> : unit -> unit
+    member PolicyTypes: IReadOnlyList<Type>
+    member HandlerTypes: IReadOnlyList<Type>
+```
+
+F# also has curried functions on `IHostBuilder` (`UsePolicies<KurrentDB> builder assembly`) and `IServiceCollection`
+(`AddPolicies<KurrentDB> services configuration assembly`). `PoliciesHostedService` and
+`PoliciesHealthCheck` are *(infrastructure)*. See [Registration](../concepts/registration.md#policies).
+
 ## SI.Rosetta.Projections.HostBuilder
 
 | Member | On | |
@@ -421,7 +526,8 @@ type ProjectionsRegistration =
 | Type | Package | |
 |---|---|---|
 | `KurrentDBFactory.CreateSettings`, `CreateClient` | Persistence.KurrentDB | a `KurrentDBClient` from `KurrentDB:ConnectionString` |
-| `KurrentDBServices.AddKurrentDBClients services configuration` | Persistence.KurrentDB | the shared clients, lazily, keeping the app's own |
+| `KurrentDBFactory.CreatePersistentSubscriptionsClient` | Persistence.KurrentDB | a `KurrentDBPersistentSubscriptionsClient` from the same setting |
+| `KurrentDBServices.AddKurrentDBClients services configuration` | Persistence.KurrentDB | the shared clients (`KurrentDBClient`, `KurrentDBProjectionManagementClient`, `KurrentDBPersistentSubscriptionsClient`), lazily, keeping the app's own |
 | `RavenConfig.FromConfiguration`, `RavenDocumentStoreFactory.CreateAndInitializeDocumentStore config (Some conventions)` | Persistence.RavenDB | an initialized `IDocumentStore`, creating the database |
 | `MongoConfig.FromConfiguration`, `MongoClientFactory`, `MongoConventions.Register()` | Persistence.MongoDB | the client, and the F# BSON conventions |
 | `PostgreSqlConfig.FromConfiguration`, `PostgreSqlDatabase(config)` (`DataSource`, `Schema`, `EnsureCreatedAsync()`) | Persistence.PostgreSQL | Rosetta's own pool; creating the database |
@@ -448,6 +554,15 @@ type ProjectionsRegistration =
 | `Then<'T>(expected: 'T) : Task<unit>` | loads the read model by `expected`'s key and deep-compares it |
 | `ProjectionStore: IProjectionsStore` | the in-memory store, to arrange or inspect more |
 | `abstract ConfigureServices: IServiceCollection -> unit` | register other Handlers and dependencies |
+
+### `SI.Rosetta.Policies.TestKit.TestKitBase<'TPolicy, 'THandler, 'TEvents>`
+
+| Member | |
+|---|---|
+| `Given(params events: 'TEvents[]) : Task` | hands the events to every handler the policy declares, one event at a time, in order |
+| `Services: IServiceProvider` | what the handlers are resolved from, to get the fakes to assert on |
+| `Origins: IReadOnlyList<PolicyOrigin>` | the origin `'THandler` was handed with each event |
+| `abstract ConfigureServices: IServiceCollection -> unit` | register the handlers' dependencies and the policy's other handlers |
 
 ### `SI.Rosetta.TestKit.UpcastingTestKitBase<'TEvents>`
 

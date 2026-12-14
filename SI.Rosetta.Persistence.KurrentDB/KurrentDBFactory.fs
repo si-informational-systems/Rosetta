@@ -34,12 +34,18 @@ module KurrentDBFactory =
         let managementClient = new KurrentDBProjectionManagementClient(settings)
         managementClient
 
+    /// A persistent subscriptions client for KurrentDB:ConnectionString. It connects on first use
+    let CreatePersistentSubscriptionsClient (config: IConfiguration) =
+        new KurrentDBPersistentSubscriptionsClient(CreateSettings config)
+
 module KurrentDBServices =
-    /// One KurrentDBClient and one KurrentDBProjectionManagementClient for the whole application, shared by Aggregates and
-    /// Projections: a client multiplexes every call and subscription over its gRPC connection. They're created on first use,
-    /// so registering doesn't connect, and disposed with the service provider. Clients the application registered first are kept
+    /// One KurrentDBClient, one KurrentDBProjectionManagementClient and one KurrentDBPersistentSubscriptionsClient for the
+    /// whole application, shared by Aggregates, Projections and Policies: a client multiplexes every call and subscription
+    /// over its gRPC connection. They're created on first use, so registering doesn't connect, and disposed with the
+    /// service provider. Clients the application registered first are kept
     let AddKurrentDBClients (services: IServiceCollection) (config: IConfiguration) =
         // A missing or invalid connection string fails now, not on first use
         KurrentDBFactory.CreateSettings config |> ignore
         services.TryAddSingleton<KurrentDBClient>(fun _ -> KurrentDBFactory.CreateClient config)
         services.TryAddSingleton<KurrentDBProjectionManagementClient>(fun _ -> KurrentDBFactory.InitializeProjectionManagementClient config)
+        services.TryAddSingleton<KurrentDBPersistentSubscriptionsClient>(fun _ -> KurrentDBFactory.CreatePersistentSubscriptionsClient config)

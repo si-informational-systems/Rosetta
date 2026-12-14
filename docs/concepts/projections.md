@@ -292,8 +292,17 @@ type PersonProjection() =
     interface IProjectInto<PersonStatistics>
 ```
 
-Use several Handlers to keep each read model's code apart, or to run an effect (a command, a message) after the read
-models are written. All Handlers of a Projection must use the same store kind (see [PostgreSQL](postgresql.md#one-store-per-projection)).
+Use several Handlers to keep each read model's code apart, or to run an effect (a message) after the read models are
+written; a command in reaction to an event is a [Policy](policies.md). All Handlers of a Projection must use the same
+store kind (see [PostgreSQL](postgresql.md#one-store-per-projection)).
+
+### Upgrading from 1.40
+
+Before 1.41, an F# Projection with several Handlers ran them **last declared first**: Rosetta took them in the order
+.NET lists a type's interfaces, which the F# compiler reverses, not in the order the Projection declares them. From 1.41
+they run in declaration order, as documented. If a Handler relied on reading what a Handler declared after it wrote in
+the same event, swap their `IAmHandledBy` declarations to keep the old order. Projections with one Handler, and C#
+ones, run as before.
 
 ## Choosing the store
 

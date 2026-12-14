@@ -34,6 +34,15 @@ builder.UseProjectionsWith<ProjectionStores.KurrentDB, ProjectionStores.MongoDB>
 builder.Services.AddHealthChecks().AddRosettaProjections();
 ```
 
+```csharp
+using SI.Rosetta.Policies.HostBuilder;
+using PolicyStores = SI.Rosetta.Policies.HostBuilder;
+
+// The Policies and their handlers, declared in F# like the Projections
+builder.UsePolicies<PolicyStores.KurrentDB>(typeof(VoucherPolicy).Assembly);
+builder.Services.AddHealthChecks().AddRosettaPolicies();
+```
+
 To change how every Projection retries a [conflict](../concepts/projections.md#conflicts-are-retried-at-once), register
 a `ConflictRetries` (`SI.Rosetta.Common`):
 

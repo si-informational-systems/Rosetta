@@ -26,6 +26,7 @@ nav = [
     "concepts/messages.md",
     "concepts/aggregates.md",
     "concepts/outbox.md",
+    "concepts/policies.md",
     "concepts/projections.md",
     "concepts/postgresql.md",
     "concepts/custom-projections.md",
@@ -137,14 +138,15 @@ full_output = "llms-full.txt"
 markdown_description = """
 Rosetta is an opinionated F# framework for DDD + Event Sourcing + CQRS projections on .NET 11, published as the
 SI.Rosetta.* NuGet packages. Commands and events are F# discriminated unions whose cases each wrap one record.
-Aggregates are event-sourced in KurrentDB or state-based in RavenDB, MongoDB or PostgreSQL; projections subscribe to KurrentDB
-streams and write read models to RavenDB, MongoDB or PostgreSQL. Read llms-full.txt for the whole documentation.
+Aggregates are event-sourced in KurrentDB or state-based in RavenDB, MongoDB or PostgreSQL; policies react to stored events
+with commands, through KurrentDB persistent subscriptions; projections subscribe to KurrentDB streams and write read models
+to RavenDB, MongoDB or PostgreSQL. Read llms-full.txt for the whole documentation.
 """
 
 [project.plugins.llmstxt.sections]
 "Home" = ["index.md", "ai.md"]
 "Getting started" = ["getting-started/installation.md", "getting-started/configuration.md", "getting-started/first-service.md", "getting-started/project-structure.md"]
-"Concepts" = ["concepts/messages.md", "concepts/aggregates.md", "concepts/outbox.md", "concepts/projections.md", "concepts/postgresql.md", "concepts/custom-projections.md", "concepts/event-evolution.md", "concepts/registration.md", "concepts/observability.md", "concepts/testing.md"]
+"Concepts" = ["concepts/messages.md", "concepts/aggregates.md", "concepts/outbox.md", "concepts/policies.md", "concepts/projections.md", "concepts/postgresql.md", "concepts/custom-projections.md", "concepts/event-evolution.md", "concepts/registration.md", "concepts/observability.md", "concepts/testing.md"]
 "Guides" = ["guides/guidelines.md", "guides/recipes.md", "guides/operations.md", "guides/troubleshooting.md", "guides/csharp.md"]
 "Reference" = ["reference/packages.md", "reference/api.md", "reference/configuration.md", "reference/stored-format.md", "reference/telemetry.md"]
 "Contributing" = ["contributing.md"]

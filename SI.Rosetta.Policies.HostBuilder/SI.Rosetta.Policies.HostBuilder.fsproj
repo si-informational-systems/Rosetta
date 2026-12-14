@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <IncludeReferencedProjects>true</IncludeReferencedProjects>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="EventRepositories.fs" />
+    <Compile Include="PoliciesRegistration.fs" />
+    <Compile Include="PoliciesHostedService.fs" />
+    <Compile Include="HostBuilderExtensions.fs" />
+    <Compile Include="PoliciesHealthCheck.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SI.Rosetta.Persistence.KurrentDB\SI.Rosetta.Persistence.KurrentDB.fsproj" />
+    <ProjectReference Include="..\SI.Rosetta.Policies.KurrentDB\SI.Rosetta.Policies.KurrentDB.fsproj" />
+    <ProjectReference Include="..\SI.Rosetta.Policies\SI.Rosetta.Policies.fsproj" />
+  </ItemGroup>
+
+</Project>

@@ -37,10 +37,11 @@ message naming the key.
 ## KurrentDB
 
 - `ConnectionString` (required): a `kurrentdb://` connection string.
-- A service has **one `KurrentDBClient`** (and one `KurrentDBProjectionManagementClient`), shared by its Aggregates and
-  every Projection. It's created on first use, so a service starts while KurrentDB is unreachable; the calls that need
-  it fail until it's back, and Projections retry. To configure the client yourself, register your own `KurrentDBClient`
-  singleton before Rosetta's registration.
+- A service has **one `KurrentDBClient`** (and one `KurrentDBProjectionManagementClient` and
+  `KurrentDBPersistentSubscriptionsClient`), shared by its Aggregates, Policies and every Projection. They're created on
+  first use, so a service starts while KurrentDB is unreachable; the calls that need it fail until it's back, and
+  Policies and Projections retry. To configure a client yourself, register your own singleton before Rosetta's
+  registration.
 - The HTTP API (for reading Custom Projection definitions, and deleting the ones the code no longer defines) uses the
   same address, credentials and TLS settings.
 - `CustomProjectionsOwner` (optional): whose Custom Projections these are; the host's `ApplicationName` unless set.

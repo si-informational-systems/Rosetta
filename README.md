@@ -24,12 +24,13 @@
 - ⚡ **Event Sourcing** with KurrentDB, with opt-in snapshots for long-lived Aggregates.
 - 🗄️ **State-based Aggregates** persisted in RavenDB, MongoDB or your own PostgreSQL tables when Event Sourcing isn't needed, or both styles in one service.
 - 📤 **Outbox**: the PublishedEvents of every stored Aggregate, recorded with its state (in one transaction where the stores allow it), and published to your broker by your `IOutboxPublisher`: in order, at least once, from one instance at a time.
+- 🔔 **Policies** that react to stored events, in the domain service: declared like Projections, their Policy Handlers send commands to a bus or run them on the Aggregates. KurrentDB persistent subscriptions from the moment a policy is added; a failing event is retried and then parked, never holding up the next.
 - 📊 **Projections** from KurrentDB into documents (RavenDB, MongoDB), rows of your own **PostgreSQL** tables, or both in one app, through the same typed store-load-delete by key. Each event is one transaction with its checkpoint, so a retried event is projected once.
 - 🔀 **Custom (cross-Aggregate) Projections**, deployed to KurrentDB for you: relinked from the start when they change, deleted when the code drops them, and the Projections reading them rebuilt.
 - 🔁 **Event evolution**: upcasters rename events and fields as they're read; an unknown event stops a Projection with a clear error, or is skipped.
 - 🏗️ **Host extensions**: one line registers everything on `IHostBuilder`, `IHostApplicationBuilder` (`Host.CreateApplicationBuilder`, `WebApplication.CreateBuilder`) or a plain `IServiceCollection`, from F# or C#.
 - 📈 **OpenTelemetry-ready**: traces and metrics, with one trace from a request to every read model it updates.
-- 🧪 **TestKits** for BDD tests of Aggregates, Projections and upcasters, in memory.
+- 🧪 **TestKits** for BDD tests of Aggregates, Policies, Projections and upcasters, in memory.
 
 ---
 
@@ -42,6 +43,8 @@ graph TD
     B -->|AggregateState| G[RavenDB / MongoDB / PostgreSQL]
     B -->|PublishedEvents| H[Outbox: RavenDB / MongoDB / PostgreSQL]
     H -->|IOutboxPublisher| I[Message broker]
+    C -->|Event, persistent subscription| P[Policies]
+    P -->|Commands, from its Policy Handlers| B
     C -->|Event| D[Projection Handler/s]
     D -->|Read Model| E[RavenDB / MongoDB / PostgreSQL]
     E -->|Query| F[Client/API]
@@ -62,8 +65,12 @@ dotnet add package SI.Rosetta.Aggregates.HostBuilder
 # Projections (KurrentDB subscriptions into RavenDB, MongoDB or PostgreSQL)
 dotnet add package SI.Rosetta.Projections.HostBuilder
 
-# BDD Test Kits (in your test projects; each brings SI.Rosetta.TestKit.Upcasting for testing upcasters)
+# Policies (in the domain service: KurrentDB persistent subscriptions, Policy Handlers that send the commands)
+dotnet add package SI.Rosetta.Policies.HostBuilder
+
+# BDD Test Kits (in your test projects; the Aggregates and Projections ones bring SI.Rosetta.TestKit.Upcasting for testing upcasters)
 dotnet add package SI.Rosetta.Aggregates.TestKit
+dotnet add package SI.Rosetta.Policies.TestKit
 dotnet add package SI.Rosetta.Projections.TestKit
 ```
 
@@ -112,7 +119,7 @@ Whether you're using Aggregates, Projections, or both - the persistence undernea
 
 Rosetta uses `KurrentDB.Client` and is tested against KurrentDB 26.2. A single KurrentDB node is free to run in production from 26.2; clusters need a license.
 
-A service has **one `KurrentDBClient`** (and one `KurrentDBProjectionManagementClient`), registered as singletons and shared by its Aggregates and every Projection subscription: a client multiplexes all of them over its gRPC connection. It's created on first use, so registering doesn't connect, and a service starts even while KurrentDB is unreachable: the calls that need it fail until it's back (subscriptions retry, see [Projections at runtime](#projections-at-runtime)). To configure the client yourself, register your own `KurrentDBClient` singleton before calling Rosetta, which keeps it.
+A service has **one `KurrentDBClient`** (and one `KurrentDBProjectionManagementClient` and `KurrentDBPersistentSubscriptionsClient`), registered as singletons and shared by its Aggregates, Policies and every Projection subscription: a client multiplexes all of them over its gRPC connection. It's created on first use, so registering doesn't connect, and a service starts even while KurrentDB is unreachable: the calls that need it fail until it's back (subscriptions retry, see [Projections at runtime](#projections-at-runtime)). To configure the client yourself, register your own `KurrentDBClient` singleton before calling Rosetta, which keeps it.
 
 #### MongoDB
 
@@ -165,7 +172,7 @@ Host.CreateDefaultBuilder(args)
 |> fun builder -> builder.Build().Run()
 ```
 
-> Both namespaces define the `KurrentDB`/`RavenDB`/`MongoDB`/`PostgreSQL` marker types. If one host registers both Aggregates and Projections, qualify them (e.g. `SI.Rosetta.Projections.HostBuilder.RavenDB`).
+> Each HostBuilder namespace defines its own `KurrentDB`/`RavenDB`/`MongoDB`/`PostgreSQL` marker types (`SI.Rosetta.Policies.HostBuilder` only `KurrentDB`). If one host registers Aggregates with Policies or Projections, qualify them (e.g. `SI.Rosetta.Projections.HostBuilder.RavenDB`, `SI.Rosetta.Policies.HostBuilder.KurrentDB`).
 
 **C#**
 
@@ -212,6 +219,7 @@ services.AddProjectionsWith<KurrentDB, RavenDB>(configuration, typeof(PersonProj
 | `UseOutboxPublisher<TPublisher>` | the Outbox's events are [published](#publishing-the-events) with your `IOutboxPublisher` | the Outbox's |
 | `UseProjectionsWith<TEventRepository, TProjectionsStore>` | Projections | `KurrentDB` → `RavenDB`, `MongoDB`, `PostgreSQL` |
 | `UseProjectionsWith<TEventRepository, TNoSqlStore, TSqlStore>` | Projections into documents and tables at once | `KurrentDB` → `RavenDB` or `MongoDB`, and `PostgreSQL` |
+| `UsePolicies<TEventRepository>` | [Policies](#-policies) and their handlers | `KurrentDB` |
 
 Each `Use…` has an `Add…` counterpart for `IServiceCollection`, and each can be used once per service collection. The stores are a closed set: only Rosetta's own `KurrentDB`, `RavenDB`, `MongoDB` and `PostgreSQL` compile as store arguments (the marker types can't be inherited). Given an assembly, Rosetta finds the Aggregate Handlers, Projections and Projection Handlers in it and registers them.
 
@@ -577,6 +585,43 @@ With `EventTTLMinutes`, each event expires that long after it was recorded, or, 
 
 ---
 
+## 🔔 Policies
+
+A **Policy** reacts to the events of a stream: when a group's reservation is made, issue a voucher. It's declared like a Projection, with **Policy Handlers** that do the reacting, but it has no read model and no store of its own, so it lives in the domain service, next to the Aggregates.
+
+```fsharp
+[<ReactsTo("$ce-Reservations")>]
+type VoucherPolicy() =
+    inherit Policy<ReservationEvents>()
+    interface IAmHandledBy<VoucherPolicyHandler, ReservationEvents>
+
+and VoucherPolicyHandler(bus: IBus, settings: VoucherSettings) =
+    interface IPolicyHandler<ReservationEvents> with
+        member this.Handle(event, origin) =
+            task {
+                match event with
+                | ReservationEvents.Made made when made.Guests >= settings.MinimumGuests ->
+                    let headers = Dictionary<string, string>()
+                    headers.[Headers.MessageId] <- string (origin.CommandId 0)   // the same every time the event is handled again
+                    do! bus.SendLocal(VoucherCommands.Issue { Id = made.Id.Replace("Reservations-", "Vouchers-"); Reservation = made.Id; Email = made.Email }, headers)
+                | _ -> ()
+            }
+
+builder.UsePolicies<SI.Rosetta.Policies.HostBuilder.KurrentDB>(typeof<VoucherPolicy>.Assembly) |> ignore
+builder.Services.AddHealthChecks().AddRosettaPolicies() |> ignore
+```
+
+- A handler does the whole reaction: sends a command to a bus, runs it on an Aggregate Handler (take `IVoucherAggregateHandler` instead of the bus), calls a service. Handlers are resolved from DI for each event, as transients, so each takes what it needs; several run in the order the Policy declares them.
+- Each Policy reads its stream through a **KurrentDB persistent subscription group**, named after it (`Voucher`), which Rosetta creates the first time, **from the stream's end**: a Policy reacts to the events stored from then on, not to the history before it. KurrentDB keeps its position, so an event that isn't acknowledged (the application stopped or crashed on it) is delivered again.
+- The event is acknowledged once all its handlers have returned. When one throws, the event is handled again by every handler, from the first, after 1, 2 and 4 s (`PolicyRetries`), then **parked**: logged as an Error, counted in `rosetta.policy.parked`, and kept by KurrentDB until it's replayed (*Replay Parked Messages* on the group, or `ReplayParkedMessagesToStreamAsync`). The Policy goes on with the next event, so a parked event is passed by the ones after it.
+- An event the Policy's DU has no case for is skipped. Delivery is at least once and the order isn't strict, so handlers and their commands are idempotent, with ids from the event.
+- A dropped subscription subscribes again, waiting longer each time; the `rosetta-policies` health check reports each Policy Running, Retrying or Faulted.
+- Test them with the **Policies Test Kit**: `do! this.Given(event)`, then assert on the fakes the handler was given (a fake bus).
+
+See [Policies](https://si-informational-systems.github.io/Rosetta/concepts/policies/) for the whole story: why not a Projection, the group's settings, retries, parking and replays, ordering.
+
+---
+
 ## 📊 Example: Person Projection
 
 ```fsharp
@@ -614,8 +659,9 @@ and PersonProjectionHandler(store: INoSqlStore) =
         }
 ```
 
-- A Projection can be handled by several Handlers - add one `IAmHandledBy<…>` per Handler.
-- The Projection type is only a declaration: Rosetta reads its attributes and `IAmHandledBy<…>`, and never creates it. Its dependencies go in its Handlers, which are resolved from DI as transient services and can take any registered service. An effect after projecting (a command to an Aggregate, a message) is a Handler too.
+- A Projection can be handled by several Handlers - add one `IAmHandledBy<…>` per Handler. They run in the order the Projection declares them.
+- **Upgrading from 1.40**: an F# Projection with several Handlers ran them last declared first before 1.41 (the order .NET lists the interfaces the F# compiler emitted), not in declaration order as documented. They now run in declaration order: if a Handler relied on reading what one declared after it wrote in the same event, swap their declarations to keep the old order. Single-Handler and C# Projections run as before.
+- The Projection type is only a declaration: Rosetta reads its attributes and `IAmHandledBy<…>`, and never creates it. Its dependencies go in its Handlers, which are resolved from DI as transient services and can take any registered service. An effect after projecting (a message) is a Handler too; a command in reaction to an event is a [Policy](#-policies).
 - `IAmHandledBy<Handler, Events>` must name the Projection's own events DU: a Handler of another DU doesn't compile (FS0366 "No implementation was given for 'abstract IProjectionOf.EventsType…'" on that line).
 - Checkpoints are stored per Projection (`Checkpoints-{ProjectionName}`), so a restarted service continues where it stopped.
 - Add `[<DisabledProjection>]` to switch a Projection off.
@@ -957,9 +1003,10 @@ builder.Services
 |---|---|---|
 | `{Aggregate} {Command}`, e.g. `Person RegisterPerson` | Internal | `rosetta.aggregate`, `rosetta.aggregate.id`, `rosetta.command`, `rosetta.events` (stored), `rosetta.outcome` (`handled`, `rejected`, `failed`), `rosetta.domain_error` |
 | `{Projection} {Event}`, e.g. `Person PersonRegistered` | Consumer | `rosetta.projection`, `rosetta.stream`, `rosetta.event`, `rosetta.checkpoint`, `rosetta.outcome` (`skipped`) |
+| `{Policy} {Event}`, e.g. `Voucher ReservationMade` | Consumer | `rosetta.policy`, `rosetta.stream`, `rosetta.event`, `rosetta.outcome` (`handled`, `skipped`, `parked`) |
 | `{Aggregate} {EventType} publish`, e.g. `Person PersonRegistered publish` | Producer | `rosetta.aggregate`, `rosetta.aggregate.id`, `rosetta.event`, `rosetta.outbox.event.id`, `rosetta.event.case` (the union case, once decoded) |
 
-A command's trace (its trace and span ids) is stored in the metadata of the events it produces (KurrentDB.Client writes `$traceId` and `$spanId` on every append made inside a trace), and the projections handling those events continue it, as does the Outbox publisher for its PublishedEvents. So one trace runs from the request, through the command, to every read model it updates, even across services. A rejected command (`DomainException`) or a failing projection marks its span as an error. A conflict retried at once adds the span event `rosetta.conflict.retry` and the tag `rosetta.attempts`. Spans of your own code and of instrumented clients nest inside Rosetta's.
+A command's trace (its trace and span ids) is stored in the metadata of the events it produces (KurrentDB.Client writes `$traceId` and `$spanId` on every append made inside a trace), and the projections and policies handling those events continue it, as does the Outbox publisher for its PublishedEvents. So one trace runs from the request, through the command, to every read model it updates and every command a policy gives for it, even across services. A rejected command (`DomainException`), a failing projection or a parked event marks its span as an error. A conflict retried at once adds the span event `rosetta.conflict.retry` and the tag `rosetta.attempts`. Spans of your own code and of instrumented clients nest inside Rosetta's.
 
 **Metrics**
 
@@ -976,6 +1023,12 @@ A command's trace (its trace and span ids) is stored in the metadata of the even
 | `rosetta.projection.resubscriptions` | `{resubscription}` | `rosetta.projection` |
 | `rosetta.projection.faults` | `{fault}` | `rosetta.projection`, `rosetta.state` (`faulted`, `stopped`) |
 | `rosetta.projections.unhealthy` (gauge) | `{projection}` | `rosetta.projection`, `rosetta.state`: 1 per Faulted or Stopped Projection, 0 for the others |
+| `rosetta.policy.events` | `{event}` | `rosetta.policy`, `rosetta.outcome` (`handled`, `skipped`, `parked`) |
+| `rosetta.policy.event.duration` | `s` | `rosetta.policy` |
+| `rosetta.policy.parked` | `{event}` | `rosetta.policy` |
+| `rosetta.policy.resubscriptions` | `{resubscription}` | `rosetta.policy` |
+| `rosetta.policy.faults` | `{fault}` | `rosetta.policy` |
+| `rosetta.policies.unhealthy` (gauge) | `{policy}` | `rosetta.policy`, `rosetta.state`: 1 per Faulted Policy, 0 for the others |
 
 **Logs** still go through `ILogger`, configured by your application as before. With OpenTelemetry logging (`builder.Logging.AddOpenTelemetry(…)`), every entry written during a command or a projection also carries its trace and span ids.
 
@@ -1047,6 +1100,29 @@ type PersonProjectionTests() =
 - Override `ConfigureServices` to register additional dependencies, or the other Handlers of a Projection with several `IAmHandledBy<…>`.
 - The Test Kit's in-memory store is both `INoSqlStore` and `ISqlStore`, so [PostgreSQL](#-example-postgresql-projection) Handlers are tested the same way, without a database.
 - It commits each event as the real stores do, and delivers the Given events one at a time, in order.
+
+### Policies
+
+```fsharp
+type VoucherPolicyTests() =
+    inherit TestKitBase<VoucherPolicy, VoucherPolicyHandler, ReservationEvents>()
+    let Bus = new FakeBus()   // Rebus.TestHelpers: an IBus that records what it's sent
+
+    override this.ConfigureServices(services) =
+        services.AddSingleton<IBus>(Bus).AddSingleton<VoucherSettings>({ MinimumGuests = 8 }) |> ignore
+
+    [<Fact>]
+    member this.``A group's reservation earns a voucher``() =
+        task {
+            do! this.Given(ReservationEvents.Made { Id = "Reservations-42"; Guests = 10; Email = "ada@example.com" })
+
+            let sent = Assert.Single(Bus.Events.OfType<MessageSentToSelf>())
+            Assert.Equal(VoucherCommands.Issue { Id = "Vouchers-42"; Reservation = "Reservations-42"; Email = "ada@example.com" } :> obj, sent.CommandMessage)
+        }
+```
+
+- `Given(events…)` hands the events to every handler the Policy declares, in order, each resolved from DI as Rosetta does; the test asserts on the services it registered in `ConfigureServices`. `Origins` has the origin of each event (its `CommandId`s).
+- Neither KurrentDB nor a subscription takes part.
 
 ### Upcasters
 
@@ -1154,7 +1230,7 @@ dotnet test SI.Rosetta.sln
 
 `global.json` pins the .NET 11 SDK. Every library project produces its NuGet package on build. `SI.Rosetta.Aggregates.Template` is a Visual Studio item template and is excluded from the solution build (see its own README).
 
-`dotnet test` also runs `SI.Rosetta.IntegrationTests`, which start KurrentDB, RavenDB, MongoDB and PostgreSQL in Docker with [Testcontainers](https://dotnet.testcontainers.org/), so Docker must be running. To run only the unit tests, pass `--project SI.Rosetta.Aggregates.UnitTests` or `--project SI.Rosetta.Projections.UnitTests`. CI (`.github/workflows/ci.yml`) builds and runs every test on each push to `master` and on pull requests.
+`dotnet test` also runs `SI.Rosetta.IntegrationTests`, which start KurrentDB, RavenDB, MongoDB and PostgreSQL in Docker with [Testcontainers](https://dotnet.testcontainers.org/), so Docker must be running. To run only the unit tests, pass `--project SI.Rosetta.Aggregates.UnitTests`, `--project SI.Rosetta.Policies.UnitTests` or `--project SI.Rosetta.Projections.UnitTests`. CI (`.github/workflows/ci.yml`) builds and runs every test on each push to `master` and on pull requests.
 
 ---
 
@@ -1219,6 +1295,13 @@ The page's tables list the RavenDB documents (database `TEST.ROSETTA`), which yo
 - **Never rewrite stored events.** Add fields freely; for anything else, [upcast](#upcasters) them as they're read.
 - **Deploy readers before writers**: the services that read a new event (Projections) before the ones that write it (Aggregates). Otherwise a Projection stops on an event it doesn't know, unless it's marked `[<SkipUnknownEvents>]`.
 
+**Policies**
+
+- **A Policy for every "when this happens, do that"**, in the domain service; not in a Projection Handler.
+- **Policy Handlers are idempotent**: a failing handler makes every handler of the Policy run again, from the first, and delivery is at least once. Their commands are idempotent too, with ids derived from the event.
+- **Never depend on order**: retried, redelivered and replayed events come late.
+- **Watch the parked events** (`rosetta.policy.parked`), and replay them once their cause is fixed.
+
 **Projections**
 
 - **One Projection per purpose**, declaring every read model it writes with `IProjectInto<…>`. A read model has one owner.
@@ -1230,7 +1313,7 @@ The page's tables list the RavenDB documents (database `TEST.ROSETTA`), which yo
 
 **Testing**
 
-- Test every Aggregate with the **Aggregates Test Kit**, every Projection with the **Projections Test Kit** (PostgreSQL ones included), and every upcaster with the **Upcasting Test Kit**. All of them run in memory.
+- Test every Aggregate with the **Aggregates Test Kit**, every Policy with the **Policies Test Kit**, every Projection with the **Projections Test Kit** (PostgreSQL ones included), and every upcaster with the **Upcasting Test Kit**. All of them run in memory.
 - Leave the databases to a few integration tests: a PostgreSQL schema against its read models, a MongoDB replica set, a Custom Projection in KurrentDB.
 
 ---

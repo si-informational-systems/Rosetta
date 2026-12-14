@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <IncludeReferencedProjects>true</IncludeReferencedProjects>
+    <IsTestProject>false</IsTestProject>
+    <Authors>SI.Informational.Systems</Authors>
+    <Description>Test Kit for SI.Rosetta Policies</Description>
+    <PackageId>SI.Rosetta.Policies.TestKit</PackageId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="TestKitBase.fs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SI.Rosetta.Policies\SI.Rosetta.Policies.fsproj" />
+    <ProjectReference Include="..\SI.Rosetta.TestKit.ObjectComparer\SI.Rosetta.TestKit.ObjectComparer.fsproj" />
+    <PackageReference Include="xunit.v3.assert" Version="4.0.3" />
+  </ItemGroup>
+
+</Project>

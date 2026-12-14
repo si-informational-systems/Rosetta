@@ -132,15 +132,12 @@ type ProjectionsFactory(provider: IServiceProvider) =
         subscription.SkipUnknownEvents <- proj.SkipUnknownEvents
         subscription
 
+    /// The handlers the projection declares with IAmHandledBy, in the order it declares them, which is the order they run in
     member this.CreateHandlers<'TEvent when 'TEvent :> IAggregateEvents>(t: Type) =
-        let handlerTypes = 
-            t.GetInterfaces()
-            |> Seq.filter (fun iType -> 
-                iType.IsGenericType && 
-                iType.GetGenericTypeDefinition() = typedefof<IAmHandledBy<_, _>>)
-            |> Seq.map (fun iType -> iType.GetGenericArguments().[0])
-            |> Seq.toArray
-            
+        let handlerTypes =
+            DeclaredInterfaces.Of typedefof<IAmHandledBy<_, _>> t
+            |> Array.map (fun iType -> iType.GetGenericArguments().[0])
+
         let handlers = List<IProjectionHandler<'TEvent>>()
 
         let projectionHandlerFactory = provider.GetRequiredService<IProjectionHandlerFactory>()

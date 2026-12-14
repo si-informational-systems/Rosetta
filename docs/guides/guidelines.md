@@ -1,6 +1,6 @@
 ---
 title: Guidelines
-description: How to design with Rosetta — domain, events, projections, read models, operations and tests.
+description: How to design with Rosetta — domain, events, policies, projections, read models, operations and tests.
 ---
 
 # Guidelines
@@ -19,8 +19,8 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
   A create command that finds the Aggregate with the same data is a no-op; with different data it's a named error.
 - **Name every business error** with `DomainException.Named(name, message)`, PascalCase and specific
   (`ReservationAlreadyCancelled`), and assert each one in a test.
-- **One Aggregate per command.** A command changes one Aggregate; what follows in others is a policy reacting to its
-  events (a bus handler sending the next command), not a transaction across Aggregates.
+- **One Aggregate per command.** A command changes one Aggregate; what follows in others is a
+  [Policy](../concepts/policies.md) reacting to its events with the next command, not a transaction across Aggregates.
 - **Ask when the model is unclear.** If it isn't obvious which Aggregate owns a rule, or what the rule is, settle it
   with the domain experts before coding it.
 - **Use the domain's words** for Aggregates, commands, events and errors, and keep them consistent across the API,
@@ -57,9 +57,9 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
 - **One Projection per purpose**, declaring every read model it writes with `IProjectInto<…>`. A read model has one
   owner; a document the API writes too isn't declared (a rebuild would delete it), so a Projection whose only read
   models the API also writes can be rebuilt only with `[<RebuildWithoutClearing>]` (below).
-- **Handlers only write read models.** Any other effect (a command, a message, an HTTP call) runs again when the event
-  is retried (at once on a conflict, then after a backoff): make it idempotent and quick, or move it to a policy on the
-  bus.
+- **Handlers only write read models.** A command in reaction to an event is a [Policy](../concepts/policies.md), in
+  the domain service. Any other effect (a message, an HTTP call) runs again when the event is retried (at once on a
+  conflict, then after a backoff): make it idempotent and quick.
 - **Load before updating, and decide about missing.** A missing document the stream itself creates is a bug: fail (the
   Projection retries and then reports Faulted). Skipping silently hides it.
 - **Bump `[<ProjectionVersion>]`** whenever a Handler changes what it writes into existing read models.
@@ -82,6 +82,29 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
 - **Skip unknown events only on purpose.** `[<SkipUnknownEvents>]` suits a Projection that cares about a few events
   of a busy stream; on one that should handle everything it hides a missing case.
 
+## Policies
+
+- **A Policy for every "when this happens, do that"** across Aggregates or services, named after what it does
+  (`VoucherPolicy`), in the domain service next to the Aggregates whose commands its handlers send. Not in a Projection
+  Handler: it has no read model to write, and mustn't replay history.
+- **A handler decides from the event**, and what it can query; it does the same for the same event, as it runs again on
+  every retry (with the handlers before it), delivery and replay. Copy what it needs into the event rather than querying
+  a read model that may lag.
+- **Make its handlers idempotent, and their commands too, with ids from the event** (`Vouchers-42` for
+  `Reservations-42`); give bus messages `origin.CommandId index` as their id. Delivery is at least once.
+- **One reaction per handler**, when a Policy does several things: a handler that fails makes the ones before it run
+  again, so keep each one cheap to repeat.
+- **Never depend on order.** Retried, redelivered and replayed events come late, and instances react side by side;
+  let the Aggregates' rules settle a command that comes too early or too late.
+- **A policy starts from now.** It reacts to the events stored once its group exists. Past events that need its
+  reaction get it once, from a migration, or by starting its group earlier.
+- **In the handler, a `DomainException` is an outcome**: log it, don't throw it, or the event is retried and parked for
+  a rule that will say no again.
+- **Watch the parked events**: alert on `rosetta.policy.parked`, find the cause in the Error log, fix it, then replay
+  them from KurrentDB. A parked event is a reaction that didn't happen.
+- **Rename a policy with its group**: `[<ReactsTo("…", Group = "OldName")>]`, or the new name starts a new group from
+  the stream's end.
+
 ## PostgreSQL read models
 
 - **The app's migrations own the tables**, run before the Projections start. Rosetta checks them, it never creates
@@ -98,6 +121,7 @@ See [PostgreSQL read models](../concepts/postgresql.md#guidelines-for-postgresql
 
 - **Every Aggregate** with the Aggregates TestKit: each command's change, its idempotent repeat (`ThenNoEvents`),
   and every named error (`ThenError`).
+- **Every Policy** with the Policies TestKit: the commands for each event it reacts to, and none for the others.
 - **Every Projection** with the Projections TestKit (PostgreSQL ones too); **every upcaster** with the Upcasting
   TestKit.
 - **A few integration tests** for what memory can't check: a PostgreSQL schema against its read models, a MongoDB
@@ -109,4 +133,6 @@ See [PostgreSQL read models](../concepts/postgresql.md#guidelines-for-postgresql
 - **Run KurrentDB with projections on** (`$by_category` for the category streams, and Custom Projections).
 - **MongoDB as a replica set**, even a single node.
 - **Return `Environment.ExitCode`** from an F# `main` when using `StopApplicationOnFailure()`.
-- **Export telemetry** (`SI.Rosetta` source and meter) to see a request through to every read model it changes.
+- **Export telemetry** (`SI.Rosetta` source and meter) to see a request through to every read model it changes and
+  every command a policy gives for it.
+- **Add both health checks** in a service that runs both: `AddRosettaProjections()` and `AddRosettaPolicies()`.

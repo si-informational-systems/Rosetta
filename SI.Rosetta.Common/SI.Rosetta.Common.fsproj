@@ -21,6 +21,7 @@
     <Compile Include="OptionFormat.fs" />
     <Compile Include="EventEncoding.fs" />
     <Compile Include="RosettaTelemetry.fs" />
+    <Compile Include="DeclaredInterfaces.fs" />
   </ItemGroup>
 
   <ItemGroup>
