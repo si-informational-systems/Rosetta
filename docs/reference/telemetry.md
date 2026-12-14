@@ -50,6 +50,7 @@ recorded until something listens. See [Observability](../concepts/observability.
 | `rosetta.policy.parked` | Counter | `{event}` | `rosetta.policy` |
 | `rosetta.policy.resubscriptions` | Counter | `{resubscription}` | `rosetta.policy` |
 | `rosetta.policy.faults` | Counter | `{fault}` | `rosetta.policy` |
+| `rosetta.policy.replays` | Counter | `{replay}` | `rosetta.policy`, `rosetta.outcome` (`replayed`, `failed`): parked events replayed on start (`ReplayParkedOnStart`) |
 | `rosetta.policies.unhealthy` | Observable gauge | `{policy}` | `rosetta.policy`, `rosetta.state`; 1 when Faulted, else 0 |
 
 No tag holds an id, so cardinality stays bounded by the number of Aggregates, commands, Policies and Projections.
@@ -77,6 +78,8 @@ The Policies log, with the policy's name and stream:
 | Message | Level |
 |---|---|
 | `CREATED its persistent subscription group {Group} on {Stream}, from event {StartFrom}` | Information |
+| `REPLAYING its parked events (group {Group} on {Stream}, {Parked} parked)` (`ReplayParkedOnStart`) | Information |
+| `couldn't replay its parked events (…); it subscribes anyway` | Warning, with the exception |
 | `STARTED on stream {Stream} (group {Group})` | Information |
 | `RECOVERED: it's subscribed again` | Information |
 | `HANDLED {EventType} {EventId} (event {EventNumber} of stream {EventStream})` | Debug |

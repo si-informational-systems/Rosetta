@@ -51,6 +51,7 @@ A command's trace (its trace and span ids) is stored in the metadata of the even
 | `rosetta.policy.parked` | `{event}` | `rosetta.policy` |
 | `rosetta.policy.resubscriptions` | `{resubscription}` | `rosetta.policy` |
 | `rosetta.policy.faults` | `{fault}` | `rosetta.policy` |
+| `rosetta.policy.replays` | `{replay}` | `rosetta.policy`, `rosetta.outcome` (`replayed`, `failed`) |
 | `rosetta.policies.unhealthy` (gauge) | `{policy}` | `rosetta.policy`, `rosetta.state`: 1 per Faulted Policy, 0 for the others |
 
 ## Logs

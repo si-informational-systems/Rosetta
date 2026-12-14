@@ -37,13 +37,15 @@ type Policy<'TEvents when 'TEvents :> IAggregateEvents>() =
     interface IPolicyOf<'TEvents> with
         member this.EventsType = typeof<'TEvents>
 
-/// A policy as it runs: its name, the stream it reacts to, and its persistent subscription group
+/// A policy as it runs: its name, the stream it reacts to, its persistent subscription group, and whether its parked
+/// events are replayed when the application starts
 type PolicyInfo =
     { /// The policy's type name without "Policy": VoucherPolicy is Voucher
       Name: string
       Stream: string
       /// The policy's name, unless its [<ReactsTo>] names another
-      Group: string }
+      Group: string
+      ReplayParkedOnStart: bool }
 
 /// The policy types, and what they declare
 module PolicyTypes =
@@ -98,7 +100,8 @@ module PolicyTypes =
         | :? ReactsTo as reactsTo ->
             { Name = name
               Stream = reactsTo.Stream
-              Group = if isNull reactsTo.Group then name else reactsTo.Group }
+              Group = if isNull reactsTo.Group then name else reactsTo.Group
+              ReplayParkedOnStart = reactsTo.ReplayParkedOnStart }
         | _ ->
             raise (InvalidOperationException(
                 sprintf "Policy %s has no [<ReactsTo(\"…\")>]: name the stream it reacts to, e.g. [<ReactsTo(\"$ce-Reservations\")>]." policyType.Name))

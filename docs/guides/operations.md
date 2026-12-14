@@ -84,7 +84,8 @@ These settings are **unsecured, for development only**.
   `DELETE /projection/{name}?deleteCheckpointStream=yes&deleteStateStream=yes`, and `DELETE /streams/cp-…`.
 - **Policies** read their streams through persistent subscription groups, one per policy, which KurrentDB's UI lists
   under *Persistent Subscriptions* (`$ce-Reservations` → `Voucher`). Their parked events are there: **replay** them once
-  the cause is fixed (*Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`). To handle a range of events
+  the cause is fixed (*Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`), or let a policy with
+  `ReplayParkedOnStart = true` replay them as the fixed version starts. To handle a range of events
   again, stop the policy's instances, delete its group, create it from the first event to handle, and start them (see
   [Handling events again](../concepts/policies.md#handling-events-again)). A group no policy uses any more
   (a renamed or removed policy) is deleted by hand.

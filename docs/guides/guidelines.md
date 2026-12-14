@@ -101,7 +101,8 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
 - **In the handler, a `DomainException` is an outcome**: log it, don't throw it, or the event is retried and parked for
   a rule that will say no again.
 - **Watch the parked events**: alert on `rosetta.policy.parked`, find the cause in the Error log, fix it, then replay
-  them from KurrentDB. A parked event is a reaction that didn't happen.
+  them from KurrentDB, or let `ReplayParkedOnStart = true` replay them as the fix is deployed. A parked event is a
+  reaction that didn't happen.
 - **Rename a policy with its group**: `[<ReactsTo("…", Group = "OldName")>]`, or the new name starts a new group from
   the stream's end.
 

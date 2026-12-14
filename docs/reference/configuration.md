@@ -41,6 +41,7 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 | Policy resubscription backoff | 1, 2, 4, 8, 16, then 30 s; Faulted from the 5th drop in a row | `PolicyRetries.InitialDelay`, `MaxDelay`, `FailuresBeforeFaulted` |
 | A Policy's persistent subscription group, when Rosetta creates it | from the stream's end (fixed), links resolved, `checkPointLowerBound` 1, KurrentDB's defaults otherwise (message timeout 30 s, 10 retries, round robin) | in KurrentDB, once it exists |
 | Events a Policy holds at a time | 1 | — |
+| A Policy's parked events replayed when the application starts | no | `[<ReactsTo("…", ReplayParkedOnStart = true)>]` |
 | PostgreSQL preparation retries (database booting) | 1, 2, 4, 8, 16, 30 s (about a minute) | — |
 | Store retries outside a Projection's transaction | RavenDB 3 × 100 ms, MongoDB 3 × 50 ms, PostgreSQL 3 × 100 ms, on transient errors | — |
 | MongoDB commit retries | 3 attempts on `UnknownTransactionCommitResult` | — |

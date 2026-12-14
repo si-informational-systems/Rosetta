@@ -614,6 +614,7 @@ builder.Services.AddHealthChecks().AddRosettaPolicies() |> ignore
 - A handler does the whole reaction: sends a command to a bus, runs it on an Aggregate Handler (take `IVoucherAggregateHandler` instead of the bus), calls a service. Handlers are resolved from DI for each event, as transients, so each takes what it needs; several run in the order the Policy declares them.
 - Each Policy reads its stream through a **KurrentDB persistent subscription group**, named after it (`Voucher`), which Rosetta creates the first time, **from the stream's end**: a Policy reacts to the events stored from then on, not to the history before it. KurrentDB keeps its position, so an event that isn't acknowledged (the application stopped or crashed on it) is delivered again.
 - The event is acknowledged once all its handlers have returned. When one throws, the event is handled again by every handler, from the first, after 1, 2 and 4 s (`PolicyRetries`), then **parked**: logged as an Error, counted in `rosetta.policy.parked`, and kept by KurrentDB until it's replayed (*Replay Parked Messages* on the group, or `ReplayParkedMessagesToStreamAsync`). The Policy goes on with the next event, so a parked event is passed by the ones after it.
+- `[<ReactsTo("…", ReplayParkedOnStart = true)>]` replays the group's parked events once each time the application starts, before the Policy subscribes: deploying a fix restarts the application, so the events the bug parked are handled by the fixed handlers, and a bug still there just parks them again (and alerts again). With several instances each asks, so an event may come twice: handlers are idempotent anyway.
 - An event the Policy's DU has no case for is skipped. Delivery is at least once and the order isn't strict, so handlers and their commands are idempotent, with ids from the event.
 - A dropped subscription subscribes again, waiting longer each time; the `rosetta-policies` health check reports each Policy Running, Retrying or Faulted.
 - Test them with the **Policies Test Kit**: `do! this.Given(event)`, then assert on the fakes the handler was given (a fake bus).
@@ -1028,6 +1029,7 @@ A command's trace (its trace and span ids) is stored in the metadata of the even
 | `rosetta.policy.parked` | `{event}` | `rosetta.policy` |
 | `rosetta.policy.resubscriptions` | `{resubscription}` | `rosetta.policy` |
 | `rosetta.policy.faults` | `{fault}` | `rosetta.policy` |
+| `rosetta.policy.replays` | `{replay}` | `rosetta.policy`, `rosetta.outcome` (`replayed`, `failed`) |
 | `rosetta.policies.unhealthy` (gauge) | `{policy}` | `rosetta.policy`, `rosetta.state`: 1 per Faulted Policy, 0 for the others |
 
 **Logs** still go through `ILogger`, configured by your application as before. With OpenTelemetry logging (`builder.Logging.AddOpenTelemetry(…)`), every entry written during a command or a projection also carries its trace and span ids.

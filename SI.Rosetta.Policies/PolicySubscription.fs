@@ -42,6 +42,10 @@ type IPolicySubscription<'TEvents when 'TEvents :> IAggregateEvents> =
     abstract member RunAsync:
         handle: (PolicyDelivery<'TEvents> -> Task<PolicyOutcome>) * subscribed: (unit -> unit) * cancellationToken: CancellationToken -> Task
 
+    /// Asks the store to deliver the events it parked for the policy again, after the ones it's on. Answers how many
+    /// were parked, or None when there's nothing to replay from yet (the policy has never subscribed)
+    abstract member ReplayParkedAsync: cancellationToken: CancellationToken -> Task<int64 option>
+
 /// Creates each policy's subscription (infrastructure)
 type IPolicySubscriptionFactory =
     abstract member Create<'TEvents when 'TEvents :> IAggregateEvents> : policy: PolicyInfo -> IPolicySubscription<'TEvents>

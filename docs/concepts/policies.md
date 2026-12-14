@@ -47,7 +47,7 @@ builder.UsePolicies<SI.Rosetta.Policies.HostBuilder.KurrentDB>(typeof<VoucherPol
 | | |
 |---|---|
 | `Policy<'TEvents>` | The Policy type. Only a declaration: Rosetta reads its attribute and interfaces, and never creates it. |
-| `[<ReactsTo("…")>]` | The stream it reacts to: a category stream (`$ce-Reservations`), a [Custom Projection](custom-projections.md)'s `cp-` stream, or any other. `Group = "…"` names its persistent subscription group, which is the Policy's name otherwise. |
+| `[<ReactsTo("…")>]` | The stream it reacts to: a category stream (`$ce-Reservations`), a [Custom Projection](custom-projections.md)'s `cp-` stream, or any other. `Group = "…"` names its persistent subscription group, which is the Policy's name otherwise. `ReplayParkedOnStart = true` replays its parked events when the application starts (see [Handling events again](#handling-events-again)). |
 | `IAmHandledBy<'THandler, 'TEvents>` | One per handler, in the order they run. `'TEvents` must be the Policy's own DU: another doesn't compile (FS0366 "No implementation was given for 'abstract IPolicyOf.EventsType…'"). A Policy without one fails at registration. |
 | `IPolicyHandler<'TEvents>` | A handler: `Handle(event, origin)` does the whole reaction (sends a command to a bus, runs it on an Aggregate Handler, calls a service). Resolved from DI for each event, as a transient, so each takes whatever services it needs. |
 | `PolicyOrigin` | What the handler is handed with the event: `Policy`, `Handler`, and the event's `EventType`, `EventId`, `Stream` and `Position`. `CommandId(index)` gives each command it sends an id that's the same every time the event is handled again. |
@@ -175,6 +175,15 @@ A parked event is kept by KurrentDB until it's replayed. Once its cause is fixed
 - **Replay the parked events**: in KurrentDB's UI, the group's *Replay Parked Messages*, or
   `KurrentDBPersistentSubscriptionsClient.ReplayParkedMessagesToStreamAsync(stream, group)`. They come again, after the
   events the Policy is on, and its handlers handle them as any event.
+- **Or let the Policy replay them when it starts**: with `[<ReactsTo("…", ReplayParkedOnStart = true)>]` it asks
+  KurrentDB for its group's parked events once each time the application starts, before it subscribes (not when its
+  subscription drops and subscribes again). Deploying a fix restarts the application, so this covers the common case
+  without anyone pressing a button. A bug that's still there parks the events again, and alerts again
+  (`rosetta.policy.parked`); a failed handler that depended on something down at the time (a service, a broker) gets
+  another chance at every start. It logs `REPLAYING its parked events (…, {Parked} parked)`, counts
+  `rosetta.policy.replays`, and when the replay fails, logs a Warning and subscribes anyway: the events stay parked.
+  With several instances, each asks for the replay as it starts, so an event may come twice: the handlers are
+  idempotent anyway (below).
 - **Handle a range of events again** (a bug that made the handlers do nothing): stop the Policy's instances, delete its
   group in KurrentDB, create it again starting from the first event to handle (`CreateToStreamAsync(stream, group,
   PersistentSubscriptionSettings(resolveLinkTos = true, startFrom = StreamPosition(n)))`, or the UI's *Start From*),
@@ -205,7 +214,8 @@ So **a handler mustn't depend on order.** Decide from the event, and let the Agg
 
 Delivery is **at least once**. An event is handled again when one of its handlers failed (every handler runs again,
 from the first), when the application stops before acknowledging it, when KurrentDB restarts before writing the group's
-checkpoint, when its retries outlast the message timeout, and when it's replayed. So:
+checkpoint, when its retries outlast the message timeout, and when it's replayed (twice, when several instances replay
+the parked events on start). So:
 
 - **A handler does the same for the same event**: it decides from the event, not from when it runs.
 - **Every command it sends is idempotent**, as every Aggregate command already is: a repeat changes nothing.
@@ -240,8 +250,8 @@ Its data has each Policy's state, stream, group, drops in a row, last error, par
 events don't change the health: alert on the counter `rosetta.policy.parked`, and on the gauge
 `rosetta.policies.unhealthy` (1 for each Faulted Policy). See [Telemetry](../reference/telemetry.md).
 
-The logs, with the Policy's name: Information when it creates its group (with the position it starts from), starts and
-stops; a Warning for each failed attempt (the handler, the event's type and id, the exception); an Error when an event is
+The logs, with the Policy's name: Information when it creates its group (with the position it starts from), replays its
+parked events on start, starts and stops; a Warning when that replay fails; a Warning for each failed attempt (the handler, the event's type and id, the exception); an Error when an event is
 parked; Debug for each event handled.
 
 ## Testing

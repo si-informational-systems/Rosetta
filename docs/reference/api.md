@@ -278,6 +278,7 @@ type IPolicyHandler<'TEvents when 'TEvents :> IAggregateEvents> =
 type ReactsTo(stream: string) =                  // required, exactly one
     member Stream: string
     member Group: string with get, set           // the persistent subscription group; null: the policy's name
+    member ReplayParkedOnStart: bool with get, set   // replay the group's parked events once when the application starts; false
 
 type PolicyOrigin =
     { Policy: string                             // the policy's name
@@ -330,8 +331,10 @@ Register your own `PolicyRetries` before `UsePolicies` to change them.
 ### Infrastructure
 
 `PolicyTypes` (`IsPolicy`, `IsPolicyHandler`, `NameOf`, `EventsTypeOf`, `HandlerTypesOf`, `InfoOf`, `In`,
-`HandlerTypesIn`, `CheckOneGroupEach`) and `PolicyInfo` (`Name`, `Stream`, `Group`): what a policy type declares. `IPolicySubscription<'TEvents>` (`RunAsync(handle, subscribed,
-cancellationToken)`: delivers `PolicyDelivery`s, `Read` as `PolicyEventRead.Event`, `Unknown` or `Unreadable`, and
+`HandlerTypesIn`, `CheckOneGroupEach`) and `PolicyInfo` (`Name`, `Stream`, `Group`, `ReplayParkedOnStart`): what a
+policy type declares. `IPolicySubscription<'TEvents>` (`ReplayParkedAsync(cancellationToken)`: asks the store to
+deliver the group's parked events again, answering how many there were, or `None` before the group exists;
+`RunAsync(handle, subscribed, cancellationToken)`: delivers `PolicyDelivery`s, `Read` as `PolicyEventRead.Event`, `Unknown` or `Unreadable`, and
 settles each as the `PolicyOutcome` says: `Handled`, `Skipped` or `Parked`) and `IPolicySubscriptionFactory`: another
 event store plugs in there. `PolicyRunner<'TEvents>(policy, handlerTypes, services, subscription, retries, statuses,
 logger)` (`HandleAsync`, `RunAsync`, `Status`) runs a policy over its subscription;

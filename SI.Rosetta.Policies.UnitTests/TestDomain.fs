@@ -118,6 +118,12 @@ type StreamlessPolicy<'T>() =
 type HandlerlessPolicy<'T>() =
     inherit Policy<ReservationEvents>()
 
+/// Replays its parked events on start. Generic, so assembly scanning doesn't find it
+[<ReactsTo("$ce-Reservations", Group = "Replaying", ReplayParkedOnStart = true)>]
+type ReplayingPolicy<'T>() =
+    inherit Policy<ReservationEvents>()
+    interface IAmHandledBy<VoucherPolicyHandler, ReservationEvents>
+
 /// In VoucherPolicy's group of its stream. Generic, so assembly scanning doesn't find it
 [<ReactsTo("$ce-Reservations", Group = "Voucher")>]
 type VoucherTwinPolicy<'T>() =

@@ -88,7 +88,8 @@ Breaking one of these compiles fine and fails at runtime, or corrupts data later
     several instances share its group.
 18. A policy reacts from the moment its group is created, not to history; renaming a policy creates a new group (keep
     the old one with `Group = "OldName"`). An event that fails every retry is parked: replay it once fixed (KurrentDB's
-    *Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`).
+    *Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`), or set `ReplayParkedOnStart = true` on its
+    `[<ReactsTo>]` so the deployment of the fix replays them.
 
 **Projections**
 

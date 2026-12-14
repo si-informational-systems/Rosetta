@@ -107,6 +107,24 @@ type KurrentDBPolicySubscription<'TEvents when 'TEvents :> IAggregateEvents>
                     raise (PersistentSubscriptionDroppedByServerException(policy.Stream, policy.Group))
             } :> Task
 
+        /// The group's parked events, moved back by KurrentDB to be delivered after the ones it holds. Their count is
+        /// read first, for the log: the group's statistics hold it
+        member this.ReplayParkedAsync(cancellationToken) =
+            task {
+                let! info =
+                    task {
+                        try
+                            let! info = subscriptions.GetInfoToStreamAsync(policy.Stream, policy.Group, cancellationToken = cancellationToken).ConfigureAwait(false)
+                            return Some info
+                        with :? PersistentSubscriptionNotFoundException -> return None
+                    }
+                match info with
+                | None -> return None
+                | Some info ->
+                    do! subscriptions.ReplayParkedMessagesToStreamAsync(policy.Stream, policy.Group, cancellationToken = cancellationToken).ConfigureAwait(false)
+                    return Some info.Stats.ParkedMessageCount
+            }
+
 /// Every policy's subscription shares the application's clients (see KurrentDBServices.AddKurrentDBClients)
 type KurrentDBPolicySubscriptionFactory
     (loggerFactory: ILoggerFactory, client: KurrentDBClient, subscriptions: KurrentDBPersistentSubscriptionsClient,

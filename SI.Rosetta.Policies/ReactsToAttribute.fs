@@ -13,3 +13,8 @@ type ReactsTo(stream: string) =
     /// The persistent subscription group, when it isn't the policy's name. A group is where the stream's position is
     /// kept: a renamed policy that names its old group goes on from where it was, instead of from the stream's end
     member val Group: string = null with get, set
+
+    /// Asks KurrentDB to deliver the group's parked events again when the application starts, before the policy
+    /// subscribes: deploying a fix restarts the application, so the events its bug parked are handled by the fixed
+    /// handlers. Once per start, not when the subscription drops and subscribes again
+    member val ReplayParkedOnStart = false with get, set

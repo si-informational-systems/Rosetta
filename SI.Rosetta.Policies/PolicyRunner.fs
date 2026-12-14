@@ -163,8 +163,31 @@ type PolicyRunner<'TEvents when 'TEvents :> IAggregateEvents>
                 policy.Name, policy.Stream, delay, Failures)
         delay
 
+    /// Once, before the first subscription: a drop doesn't replay them again. A failure doesn't keep the policy from
+    /// subscribing: its parked events stay parked, to be replayed by hand
+    member private this.ReplayParkedAsync(cancellationToken: CancellationToken) : Task =
+        task {
+            try
+                match! subscription.ReplayParkedAsync(cancellationToken).ConfigureAwait(false) with
+                | Some parked ->
+                    PolicyTelemetry.Replays.Add(1L, PolicyTag, PolicyTelemetry.OutcomeTag "replayed")
+                    logger.LogInformation("Policy {Name} REPLAYING its parked events (group {Group} on {Stream}, {Parked} parked): they come again after the events it's on.",
+                        policy.Name, policy.Group, policy.Stream, parked)
+                | None ->
+                    logger.LogDebug("Policy {Name} has no parked events to replay: its group {Group} on {Stream} isn't created yet.",
+                        policy.Name, policy.Group, policy.Stream)
+            with
+            | :? OperationCanceledException when cancellationToken.IsCancellationRequested -> ()
+            | error ->
+                PolicyTelemetry.Replays.Add(1L, PolicyTag, PolicyTelemetry.OutcomeTag "failed")
+                logger.LogWarning(error, "Policy {Name} couldn't replay its parked events (group {Group} on {Stream}); it subscribes anyway. Replay them from KurrentDB, or restart it.",
+                    policy.Name, policy.Group, policy.Stream)
+        } :> Task
+
     member this.RunAsync(cancellationToken: CancellationToken) : Task =
         task {
+            if policy.ReplayParkedOnStart then
+                do! this.ReplayParkedAsync(cancellationToken).ConfigureAwait(false)
             let mutable running = true
             while running && not cancellationToken.IsCancellationRequested do
                 let! dropped =

@@ -11,6 +11,9 @@ module internal PolicyTelemetry =
     let Parked = RosettaTelemetry.Meter.CreateCounter<int64>("rosetta.policy.parked", "{event}", "Events policies parked")
     /// Times policy subscriptions dropped and resubscribed, by policy
     let Resubscriptions = RosettaTelemetry.Meter.CreateCounter<int64>("rosetta.policy.resubscriptions", "{resubscription}", "Policy resubscriptions")
+    /// Replays of policies' parked events asked for on start ([<ReactsTo(…, ReplayParkedOnStart = true)>]), by policy
+    /// and outcome (replayed, failed)
+    let Replays = RosettaTelemetry.Meter.CreateCounter<int64>("rosetta.policy.replays", "{replay}", "Replays of policies' parked events asked for on start")
     /// Times policies faulted (their subscription dropped again and again), by policy
     let Faults = RosettaTelemetry.Meter.CreateCounter<int64>("rosetta.policy.faults", "{fault}", "Policies that faulted")
 

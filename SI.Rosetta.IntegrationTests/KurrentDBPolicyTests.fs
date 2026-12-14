@@ -43,6 +43,12 @@ and RecordingParcelHandler(reactions: ParcelReactions) =
                 reactions.Handled.Enqueue((event, origin))
             } :> Task
 
+/// Run by the hosts of KurrentDBPolicyTests' replay test, on a category of its own
+[<ReactsTo("$ce-ReplayedParcels", ReplayParkedOnStart = true)>]
+type ReplayedParcelPolicy() =
+    inherit Policy<ParcelEvents>()
+    interface IAmHandledBy<RecordingParcelHandler, ParcelEvents>
+
 /// Forwards the parcels registered for Linus to Margaret, on the Parcel Aggregate, in this process
 [<ReactsTo(ParcelStreams.Parcels)>]
 type ForwardingPolicy() =
@@ -65,7 +71,7 @@ type KurrentDBPolicyTests(databases: Databases) =
     // A category of its own, so the policy's group starts where this test does
     let Category = sprintf "PolicyParcels%s" (Guid.NewGuid().ToString("N"))
     let Stream = sprintf "$ce-%s" Category
-    let Policy = { Name = "Recorded"; Stream = Stream; Group = "Recorded" }
+    let Policy = { Name = "Recorded"; Stream = Stream; Group = "Recorded"; ReplayParkedOnStart = false }
     let Subscriptions = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create databases.KurrentDBConnectionString)
     let Retries = { PolicyRetries.Default with Retries = 2; InitialDelay = TimeSpan.FromMilliseconds 10.0; MaxDelay = TimeSpan.FromMilliseconds 50.0 }
 
@@ -196,6 +202,46 @@ type KurrentDBPolicyTests(databases: Databases) =
             Assert.Equal(eventId, (snd (List.exactlyOne (HandledFor id))).EventId)
             cancellation.Cancel()
             do! running
+        }
+
+    [<Fact>]
+    member this.``A host that replays its parked events on start handles the one its previous run parked``() =
+        task {
+            let id = "ReplayedParcels-1"
+            let CreateHost () =
+                let builder = Host.CreateApplicationBuilder(HostApplicationBuilderSettings(DisableDefaults = true))
+                builder.Configuration.AddConfiguration(databases.Configuration "Rosetta-PolicyTests") |> ignore
+                builder.Services.AddSingleton<ParcelReactions>(Reactions).AddSingleton<PolicyRetries>(Retries) |> ignore
+                builder.UsePolicies<SI.Rosetta.Policies.HostBuilder.KurrentDB>(fun policies ->
+                    policies.Policy<ReplayedParcelPolicy>()) |> ignore
+                builder.Build()
+            let Subscribed (host: IHost) =
+                let statuses = host.Services.GetRequiredService<PolicyStatuses>()
+                Eventually (TimeSpan.FromSeconds 30.0) "the policy is subscribed" (fun () ->
+                    task { return statuses.TryFind "ReplayedParcel" |> Option.exists (fun status -> status.State = PolicyState.Running) })
+            // The first run: its handler fails on the event every time, so it's parked
+            Reactions.FailFor.[id] <- true
+            use first = CreateHost ()
+            do! first.StartAsync()
+            do! Subscribed first
+            let! eventId = Register id "Linus"
+            do! Eventually (TimeSpan.FromSeconds 30.0) "KurrentDB holds the parked event" (fun () ->
+                    task {
+                        let! info = Subscriptions.GetInfoToStreamAsync("$ce-ReplayedParcels", "ReplayedParcel")
+                        return info.Stats.ParkedMessageCount = 1L
+                    })
+            do! first.StopAsync()
+            Assert.Empty(HandledFor id)
+
+            // The fix is deployed: the next run replays it as it starts
+            Reactions.FailFor.TryRemove id |> ignore
+            use second = CreateHost ()
+            do! second.StartAsync()
+
+            do! Eventually (TimeSpan.FromSeconds 30.0) "the parked event is handled" (fun () ->
+                    task { return not (List.isEmpty (HandledFor id)) })
+            Assert.Equal(eventId, (snd (List.exactlyOne (HandledFor id))).EventId)
+            do! second.StopAsync()
         }
 
     [<Fact>]

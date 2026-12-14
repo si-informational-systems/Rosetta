@@ -13,14 +13,23 @@ open Xunit
 open SI.Rosetta.Common
 open SI.Rosetta.Policies
 
-/// Delivers its events once, as a subscription would, and keeps how each was settled. Drops DropsLeft times first
+/// Delivers its events once, as a subscription would, and keeps how each was settled. Drops DropsLeft times first.
+/// Calls lists what it was asked, in order: "replay" and "subscribe"
 type MemorySubscription(deliveries: PolicyDelivery<ReservationEvents> list) =
     member val Settled = ConcurrentQueue<PolicyOutcome>()
+    member val Calls = ConcurrentQueue<string>()
     member val DropsLeft = 0 with get, set
+    member val ReplayFails = false with get, set
 
     interface IPolicySubscription<ReservationEvents> with
+        member this.ReplayParkedAsync(_cancellationToken) =
+            this.Calls.Enqueue "replay"
+            if this.ReplayFails then Task.FromException<int64 option>(TimeoutException "KurrentDB is unavailable")
+            else Task.FromResult(Some 2L)
+
         member this.RunAsync(handle, subscribed, _cancellationToken) =
             task {
+                this.Calls.Enqueue "subscribe"
                 if this.DropsLeft > 0 then
                     this.DropsLeft <- this.DropsLeft - 1
                     failwith "KurrentDB is unavailable"
@@ -62,9 +71,14 @@ type PolicyRunnerTests() =
             .AddSingleton<Greetings>(Greetings)
             .BuildServiceProvider()
 
-    let RunnerOf (policyType: Type) (retries: PolicyRetries) (subscription: IPolicySubscription<ReservationEvents>) =
+    let RunnerWith (policy: PolicyInfo) (policyType: Type) (retries: PolicyRetries) (subscription: IPolicySubscription<ReservationEvents>) =
         PolicyRunner<ReservationEvents>(
-            PolicyTypes.InfoOf policyType, PolicyTypes.HandlerTypesOf policyType, Services, subscription, retries, Statuses, NullLogger.Instance)
+            policy, PolicyTypes.HandlerTypesOf policyType, Services, subscription, retries, Statuses, NullLogger.Instance)
+
+    let RunnerOf (policyType: Type) = RunnerWith (PolicyTypes.InfoOf policyType) policyType
+
+    /// VoucherPolicy, replaying its parked events on start
+    let Replaying = RunnerWith { PolicyTypes.InfoOf typeof<VoucherPolicy> with ReplayParkedOnStart = true } typeof<VoucherPolicy>
 
     let Runner = RunnerOf typeof<VoucherPolicy>
 
@@ -220,6 +234,40 @@ type PolicyRunnerTests() =
         }
 
     [<Fact>]
+    member this.``A policy that replays its parked events on start asks once, before it subscribes, and not after a drop``() =
+        task {
+            let subscription = MemorySubscription([ Deliveries.Made "Reservations-1" 4 ], DropsLeft = 2)
+
+            do! (Replaying Fast subscription).RunAsync(CancellationToken.None)
+
+            Assert.Equal<string list>([ "replay"; "subscribe"; "subscribe"; "subscribe" ], List.ofSeq subscription.Calls)
+            Assert.Equal<PolicyOutcome list>([ PolicyOutcome.Handled ], List.ofSeq subscription.Settled)
+        }
+
+    [<Fact>]
+    member this.``A policy that doesn't replay its parked events never asks``() =
+        task {
+            let subscription = MemorySubscription([ Deliveries.Made "Reservations-1" 4 ], DropsLeft = 1)
+
+            do! (Runner Fast subscription).RunAsync(CancellationToken.None)
+
+            Assert.Equal<string list>([ "subscribe"; "subscribe" ], List.ofSeq subscription.Calls)
+        }
+
+    [<Fact>]
+    member this.``A replay that fails doesn't keep the policy from subscribing``() =
+        task {
+            let subscription = MemorySubscription([ Deliveries.Made "Reservations-1" 4 ], ReplayFails = true)
+            let runner = Replaying Fast subscription
+
+            do! runner.RunAsync(CancellationToken.None)
+
+            Assert.Equal<string list>([ "replay"; "subscribe" ], List.ofSeq subscription.Calls)
+            Assert.Equal<PolicyOutcome list>([ PolicyOutcome.Handled ], List.ofSeq subscription.Settled)
+            Assert.Equal(PolicyState.Running, runner.Status.State)
+        }
+
+    [<Fact>]
     member this.``The policy's span continues the event's trace, with its outcome``() =
         task {
             let stopped = ConcurrentQueue<Activity>()
@@ -264,7 +312,7 @@ type PolicyTypesTests() =
     [<Fact>]
     member this.``A policy is named after its type, without Policy, and so is its group``() =
         let info = PolicyTypes.InfoOf typeof<VoucherPolicy>
-        Assert.Equal({ Name = "Voucher"; Stream = "$ce-Reservations"; Group = "Voucher" }, info)
+        Assert.Equal({ Name = "Voucher"; Stream = "$ce-Reservations"; Group = "Voucher"; ReplayParkedOnStart = false }, info)
 
     [<Fact>]
     member this.``A policy's handlers are the ones it declares, in order``() =
@@ -274,6 +322,10 @@ type PolicyTypesTests() =
     member this.``A policy's [<ReactsTo>] can name its group``() =
         Assert.Equal("Voucher", (PolicyTypes.InfoOf typeof<VoucherTwinPolicy<int>>).Group)
         Assert.Equal("VoucherTwin", (PolicyTypes.InfoOf typeof<VoucherTwinPolicy<int>>).Name)
+
+    [<Fact>]
+    member this.``A policy's [<ReactsTo>] can replay its parked events on start``() =
+        Assert.True((PolicyTypes.InfoOf typeof<ReplayingPolicy<int>>).ReplayParkedOnStart)
 
     [<Fact>]
     member this.``A policy without [<ReactsTo>] is refused, saying what it needs``() =
