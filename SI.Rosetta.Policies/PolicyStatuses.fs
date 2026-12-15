@@ -26,6 +26,7 @@ type PolicyStatus internal (name: string, stream: string, group: string, changed
     let mutable Failures = 0
     let mutable LastFailure: string = null
     let mutable ParkedEvents = 0L
+    let mutable ParkedInStore = 0L
     let mutable ChangedAt = DateTimeOffset.UtcNow
 
     /// Runs update under the lock, then tells the registry when the state changed
@@ -49,6 +50,9 @@ type PolicyStatus internal (name: string, stream: string, group: string, changed
     member this.LastError = lock Lock (fun () -> LastFailure)
     /// The events it parked since the application started
     member this.Parked = lock Lock (fun () -> ParkedEvents)
+    /// The events parked for it in the store now, by any instance, as it last counted them: after a replay, and every
+    /// PolicyRetries.ParkedCountInterval
+    member this.ParkedNow = lock Lock (fun () -> ParkedInStore)
     /// When it went into its State
     member this.Since = lock Lock (fun () -> ChangedAt)
 
@@ -72,6 +76,10 @@ type PolicyStatus internal (name: string, stream: string, group: string, changed
     member this.EventParked() =
         lock Lock (fun () -> ParkedEvents <- ParkedEvents + 1L)
 
+    /// The events parked for it in the store, counted
+    member this.Counted(parked: int64) =
+        lock Lock (fun () -> ParkedInStore <- parked)
+
 /// Every policy's status in this service, by name: what the "rosetta-policies" health check and the
 /// rosetta.policies.unhealthy gauge report
 [<Sealed>]
@@ -79,12 +87,13 @@ type PolicyStatuses() as this =
     // Every PolicyStatuses of the process, for the gauge: weakly, so a disposed host's are let go
     static let Live = List<WeakReference<PolicyStatuses>>()
 
+    static let Alive () =
+        lock Live (fun () ->
+            Live.RemoveAll(fun reference -> not (fst (reference.TryGetTarget()))) |> ignore
+            Live |> Seq.choose (fun reference -> match reference.TryGetTarget() with | true, statuses -> Some statuses | _ -> None) |> Seq.toArray)
+
     static let Measure () : IEnumerable<Measurement<int>> =
-        let alive =
-            lock Live (fun () ->
-                Live.RemoveAll(fun reference -> not (fst (reference.TryGetTarget()))) |> ignore
-                Live |> Seq.choose (fun reference -> match reference.TryGetTarget() with | true, statuses -> Some statuses | _ -> None) |> Seq.toArray)
-        [| for statuses in alive do
+        [| for statuses in Alive () do
                for status in statuses.All do
                    let state = status.State
                    yield Measurement<int>(
@@ -99,11 +108,26 @@ type PolicyStatuses() as this =
             "rosetta.policies.unhealthy", Func<IEnumerable<Measurement<int>>>(Measure), "{policy}",
             "Policies that are faulted (1), and the others (0)")
 
+    static let MeasureParked () : IEnumerable<Measurement<int64>> =
+        [| for statuses in Alive () do
+               for status in statuses.All do
+                   yield Measurement<int64>(status.ParkedNow, KeyValuePair("rosetta.policy", box status.Name)) |]
+        :> IEnumerable<_>
+
+    /// The events parked for each policy in the store now, by any instance, until they're replayed: alert on it > 0.
+    /// Counted from the parked stream, not taken from KurrentDB's statistics: KurrentDB counts in memory what it parks
+    /// and removes itself, so it doesn't see Rosetta's replay take them out
+    static let ParkedEvents =
+        RosettaTelemetry.Meter.CreateObservableGauge<int64>(
+            "rosetta.policy.parked_events", Func<IEnumerable<Measurement<int64>>>(MeasureParked), "{event}",
+            "Events parked for the policy in the store now, until they're replayed")
+
     let Statuses = ConcurrentDictionary<string, PolicyStatus>(StringComparer.Ordinal)
     let StateChangedEvent = Event<PolicyStatus>()
 
     do
         Unhealthy |> ignore
+        ParkedEvents |> ignore
         lock Live (fun () -> Live.Add(WeakReference<PolicyStatuses>(this)))
 
     /// The policy's status, added (Starting) the first time

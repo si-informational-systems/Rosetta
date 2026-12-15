@@ -20,13 +20,24 @@ type PolicyOrigin =
       /// The event's position in Stream (its event number), from 0
       Position: uint64 }
 
-    /// An id for the command at index (from 0) of the ones a handler sends for this event: the same every time the event
-    /// is handled again, and different for every policy, handler, event and index. A message id the receiving end can
-    /// dedupe on, as long as the handler sends the same commands, in the same order, for the same event
-    member this.CommandId(index: int) =
-        let identity = String.Join("\u0000", this.Policy, this.Handler, this.EventId.ToString("N"), string index)
-        let bytes = SHA256.HashData(Encoding.UTF8.GetBytes identity).[0..15]
+    static member private IdOf(parts: string[]) =
+        let bytes = SHA256.HashData(Encoding.UTF8.GetBytes(String.Join("\u0000", parts))).[0..15]
         // A version 8 (custom) UUID, of the RFC 9562 variant
         bytes.[6] <- (bytes.[6] &&& 0x0Fuy) ||| 0x80uy
         bytes.[8] <- (bytes.[8] &&& 0x3Fuy) ||| 0x80uy
         Guid(bytes, bigEndian = true)
+
+    /// An id for the command at index (from 0) of the ones a handler sends for this event: the same every time the event
+    /// is handled again, and different for every policy, handler, event and index. Only for commands the event alone
+    /// decides: when they come from a query (a read model's list), the same index can name another command on the next
+    /// delivery, so use CommandId(key)
+    member this.CommandId(index: int) =
+        PolicyOrigin.IdOf [| this.Policy; this.Handler; this.EventId.ToString("N"); string index |]
+
+    /// An id for the command a handler sends for this event about key (what the command is for: the id of the Aggregate
+    /// it goes to, or of the thing it's about): the same every time the event is handled again, however many commands go
+    /// with it and in whatever order, and different for every policy, handler, event and key. Never one CommandId(index)
+    /// gives
+    member this.CommandId(key: string) =
+        if isNull key then nullArg (nameof key)
+        PolicyOrigin.IdOf [| this.Policy; this.Handler; this.EventId.ToString("N"); "key"; key |]

@@ -1,9 +1,9 @@
 <Project>
     <PropertyGroup>
-        <AssemblyFileVersion>1.41.0</AssemblyFileVersion>
-        <AssemblyVersion>1.41.0</AssemblyVersion>
-        <FileVersion>1.41.0</FileVersion>
-        <Version>1.41</Version>
-        <PackageVersion>1.41</PackageVersion>
+        <AssemblyFileVersion>1.42.0</AssemblyFileVersion>
+        <AssemblyVersion>1.42.0</AssemblyVersion>
+        <FileVersion>1.42.0</FileVersion>
+        <Version>1.42</Version>
+        <PackageVersion>1.42</PackageVersion>
     </PropertyGroup>
   </Project>

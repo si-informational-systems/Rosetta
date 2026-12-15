@@ -14,18 +14,31 @@ open SI.Rosetta.Common
 open SI.Rosetta.Policies
 
 /// Delivers its events once, as a subscription would, and keeps how each was settled. Drops DropsLeft times first.
-/// Calls lists what it was asked, in order: "replay" and "subscribe"
+/// Its replay hands Parked to the handlers and keeps how each was settled in Replayed. Calls lists what it was asked, in
+/// order: "replay" and "subscribe"
 type MemorySubscription(deliveries: PolicyDelivery<ReservationEvents> list) =
     member val Settled = ConcurrentQueue<PolicyOutcome>()
+    member val Replayed = ConcurrentQueue<PolicyOutcome>()
     member val Calls = ConcurrentQueue<string>()
     member val DropsLeft = 0 with get, set
     member val ReplayFails = false with get, set
+    member val Parked: PolicyDelivery<ReservationEvents> list = [] with get, set
+    /// What the store says is parked, as ParkedCountAsync answers it
+    member val ParkedInStore = 0L with get, set
 
     interface IPolicySubscription<ReservationEvents> with
-        member this.ReplayParkedAsync(_cancellationToken) =
-            this.Calls.Enqueue "replay"
-            if this.ReplayFails then Task.FromException<int64 option>(TimeoutException "KurrentDB is unavailable")
-            else Task.FromResult(Some 2L)
+        member this.ParkedCountAsync(_cancellationToken) = Task.FromResult this.ParkedInStore
+
+        member this.ReplayParkedAsync(handle, _cancellationToken) =
+            task {
+                this.Calls.Enqueue "replay"
+                if this.ReplayFails then raise (TimeoutException "KurrentDB is unavailable")
+                for delivery in this.Parked do
+                    let! outcome = handle delivery
+                    this.Replayed.Enqueue outcome
+                let parkedAgain = this.Replayed |> Seq.filter (function PolicyOutcome.Parked _ -> true | _ -> false) |> Seq.length
+                return Some { Replayed = int64 this.Parked.Length; ParkedAgain = int64 parkedAgain }
+            }
 
         member this.RunAsync(handle, subscribed, _cancellationToken) =
             task {
@@ -59,7 +72,8 @@ type PolicyRunnerTests() =
     let Rules = GroupsEarnVouchers()
     let Bus = FakeBus()
     let Greetings = Greetings()
-    let Fast = { Retries = 2; InitialDelay = TimeSpan.FromMilliseconds 1.0; MaxDelay = TimeSpan.FromMilliseconds 5.0; FailuresBeforeFaulted = 3 }
+    let Fast = { Retries = 2; InitialDelay = TimeSpan.FromMilliseconds 1.0; MaxDelay = TimeSpan.FromMilliseconds 5.0; FailuresBeforeFaulted = 3
+                 ParkedCountInterval = TimeSpan.FromMinutes 1.0 }
 
     let Services =
         ServiceCollection()
@@ -245,6 +259,37 @@ type PolicyRunnerTests() =
         }
 
     [<Fact>]
+    member this.``A replayed parked event goes through the handlers, with retries, and one that still fails is parked again``() =
+        task {
+            let failing = Deliveries.Made "Reservations-2" 4
+            let subscription = MemorySubscription([], Parked = [ Deliveries.Made "Reservations-1" 4; failing ])
+            Bus.FailFor.["Reservations-2"] <- true
+
+            do! (Replaying Fast subscription).RunAsync(CancellationToken.None)
+
+            match List.ofSeq subscription.Replayed with
+            | [ PolicyOutcome.Handled; PolicyOutcome.Parked _ ] -> ()
+            | other -> failwithf "Expected the first handled and the second parked again, got %A" other
+            Assert.Equal(VoucherCommands.Issue { Id = "Vouchers-1"; Reservation = "Reservations-1"; Email = "ada@example.com" } :> IAggregateCommands,
+                         fst (Assert.Single(Bus.Sent)))
+            // The first attempt and the 2 retries, as for a delivered event
+            Assert.Equal(3, Bus.Attempts |> Seq.filter (fun origin -> origin.Stream = "Reservations-2") |> Seq.length)
+        }
+
+    [<Fact>]
+    member this.``A policy counts what's parked for it in the store once it has replayed, whoever parked it``() =
+        task {
+            let subscription = MemorySubscription([ Deliveries.Made "Reservations-1" 4 ], ParkedInStore = 3L)
+            let runner = Replaying Fast subscription
+
+            do! runner.RunAsync(CancellationToken.None)
+
+            Assert.Equal(3L, runner.Status.ParkedNow)
+            // Its own count of what it parked since it started is another thing
+            Assert.Equal(0L, runner.Status.Parked)
+        }
+
+    [<Fact>]
     member this.``A policy that doesn't replay its parked events never asks``() =
         task {
             let subscription = MemorySubscription([ Deliveries.Made "Reservations-1" 4 ], DropsLeft = 1)
@@ -307,6 +352,22 @@ type PolicyOriginTests() =
               { Origin with Handler = "LoyaltyHandler" }.CommandId 0
               { Origin with Policy = "Loyalty" }.CommandId 0 ]
         Assert.Equal(5, ids |> List.distinct |> List.length)
+
+    [<Fact>]
+    member this.``A command's id by key is the same every time the event comes, whatever goes with it``() =
+        Assert.Equal(Origin.CommandId "Reservations-7", { Origin with Stream = Origin.Stream }.CommandId "Reservations-7")
+
+    [<Fact>]
+    member this.``Each key, event, handler and policy has an id of its own, and none is an index's``() =
+        let ids =
+            [ Origin.CommandId "Reservations-7"
+              Origin.CommandId "Reservations-8"
+              { Origin with EventId = Guid.NewGuid() }.CommandId "Reservations-7"
+              { Origin with Handler = "LoyaltyHandler" }.CommandId "Reservations-7"
+              { Origin with Policy = "Loyalty" }.CommandId "Reservations-7"
+              Origin.CommandId "0"
+              Origin.CommandId 0 ]
+        Assert.Equal(7, ids |> List.distinct |> List.length)
 
 type PolicyTypesTests() =
     [<Fact>]

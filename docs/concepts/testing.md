@@ -97,7 +97,7 @@ type VoucherPolicyTests() =
 
             let sent = Assert.Single(Bus.Events.OfType<MessageSentToSelf>())
             Assert.Equal(VoucherCommands.Issue { Id = "Vouchers-42"; Reservation = "Reservations-42"; Email = "ada@example.com" } :> obj, sent.CommandMessage)
-            Assert.Equal(string (this.Origins.[0].CommandId 0), sent.OptionalHeaders.[Headers.MessageId])
+            Assert.Equal(string (this.Origins.[0].CommandId "Vouchers-42"), sent.OptionalHeaders.[Headers.MessageId])
         }
 
     [<Fact>]

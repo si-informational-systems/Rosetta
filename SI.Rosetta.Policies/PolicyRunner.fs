@@ -163,16 +163,18 @@ type PolicyRunner<'TEvents when 'TEvents :> IAggregateEvents>
                 policy.Name, policy.Stream, delay, Failures)
         delay
 
-    /// Once, before the first subscription: a drop doesn't replay them again. A failure doesn't keep the policy from
-    /// subscribing: its parked events stay parked, to be replayed by hand
+    /// Once, before the first subscription: a drop doesn't replay them again. Each parked event goes through HandleAsync,
+    /// as a delivered one does (retried, parked again when it still fails). A failure doesn't keep the policy from
+    /// subscribing: the events the replay didn't get to stay parked, for the next start
     member private this.ReplayParkedAsync(cancellationToken: CancellationToken) : Task =
         task {
             try
-                match! subscription.ReplayParkedAsync(cancellationToken).ConfigureAwait(false) with
-                | Some parked ->
+                let handle delivery = this.HandleAsync(delivery, cancellationToken)
+                match! subscription.ReplayParkedAsync(handle, cancellationToken).ConfigureAwait(false) with
+                | Some replay ->
                     PolicyTelemetry.Replays.Add(1L, PolicyTag, PolicyTelemetry.OutcomeTag "replayed")
-                    logger.LogInformation("Policy {Name} REPLAYING its parked events (group {Group} on {Stream}, {Parked} parked): they come again after the events it's on.",
-                        policy.Name, policy.Group, policy.Stream, parked)
+                    logger.LogInformation("Policy {Name} REPLAYED its parked events (group {Group} on {Stream}): {Replayed} replayed, {ParkedAgain} parked again.",
+                        policy.Name, policy.Group, policy.Stream, replay.Replayed, replay.ParkedAgain)
                 | None ->
                     logger.LogDebug("Policy {Name} has no parked events to replay: its group {Group} on {Stream} isn't created yet.",
                         policy.Name, policy.Group, policy.Stream)
@@ -180,14 +182,37 @@ type PolicyRunner<'TEvents when 'TEvents :> IAggregateEvents>
             | :? OperationCanceledException when cancellationToken.IsCancellationRequested -> ()
             | error ->
                 PolicyTelemetry.Replays.Add(1L, PolicyTag, PolicyTelemetry.OutcomeTag "failed")
-                logger.LogWarning(error, "Policy {Name} couldn't replay its parked events (group {Group} on {Stream}); it subscribes anyway. Replay them from KurrentDB, or restart it.",
+                logger.LogWarning(error, "Policy {Name} couldn't finish replaying its parked events (group {Group} on {Stream}); it subscribes anyway. The ones it didn't get to stay parked, for its next start.",
                     policy.Name, policy.Group, policy.Stream)
+        } :> Task
+
+    /// What's parked for the policy now, by any instance. A failure leaves the last count: the next one comes soon
+    member private this.CountParkedAsync(cancellationToken: CancellationToken) : Task =
+        task {
+            try
+                let! parked = subscription.ParkedCountAsync(cancellationToken).ConfigureAwait(false)
+                CurrentStatus.Counted parked
+            with
+            | :? OperationCanceledException when cancellationToken.IsCancellationRequested -> ()
+            | error -> logger.LogDebug(error, "Policy {Name} couldn't count its parked events (group {Group} on {Stream}).", policy.Name, policy.Group, policy.Stream)
+        } :> Task
+
+    member private this.CountParkedUntilStoppedAsync(cancellationToken: CancellationToken) : Task =
+        task {
+            while not cancellationToken.IsCancellationRequested do
+                do! this.CountParkedAsync(cancellationToken).ConfigureAwait(false)
+                try
+                    do! Task.Delay(retries.ParkedCountInterval, cancellationToken).ConfigureAwait(false)
+                with :? OperationCanceledException -> ()
         } :> Task
 
     member this.RunAsync(cancellationToken: CancellationToken) : Task =
         task {
             if policy.ReplayParkedOnStart then
                 do! this.ReplayParkedAsync(cancellationToken).ConfigureAwait(false)
+            // Until the policy stops: when its subscription ends too
+            use stopCounting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)
+            let counting = this.CountParkedUntilStoppedAsync(stopCounting.Token)
             let mutable running = true
             while running && not cancellationToken.IsCancellationRequested do
                 let! dropped =
@@ -210,6 +235,8 @@ type PolicyRunner<'TEvents when 'TEvents :> IAggregateEvents>
                         do! Task.Delay(delay, cancellationToken).ConfigureAwait(false)
                     with :? OperationCanceledException ->
                         running <- false
+            stopCounting.Cancel()
+            do! counting.ConfigureAwait(false)
             if cancellationToken.IsCancellationRequested then
                 logger.LogInformation("Policy {Name} on stream {Stream} STOPPED: the application is stopping.", policy.Name, policy.Stream)
         } :> Task

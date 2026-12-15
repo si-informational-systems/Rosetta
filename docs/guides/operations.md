@@ -83,9 +83,12 @@ These settings are **unsecured, for development only**.
   from before an application kept its `RosettaCustomProjections-{owner}` record is deleted by hand: stop it, then
   `DELETE /projection/{name}?deleteCheckpointStream=yes&deleteStateStream=yes`, and `DELETE /streams/cp-…`.
 - **Policies** read their streams through persistent subscription groups, one per policy, which KurrentDB's UI lists
-  under *Persistent Subscriptions* (`$ce-Reservations` → `Voucher`). Their parked events are there: **replay** them once
-  the cause is fixed (*Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`), or let a policy with
-  `ReplayParkedOnStart = true` replay them as the fixed version starts. To handle a range of events
+  under *Persistent Subscriptions* (`$ce-Reservations` → `Voucher`). Their parked events are in the group's parked
+  stream: once the cause is fixed, a policy with `ReplayParkedOnStart = true` replays them as the fixed version starts
+  (restart it to replay them by hand). Don't press KurrentDB's *Replay Parked Messages*: it empties the parked stream
+  before the events are handled, so a KurrentDB restart in between loses them. The UI's parked count is KurrentDB's
+  own, kept in memory: after Rosetta's replay it stays as it was until KurrentDB restarts; the gauge
+  `rosetta.policy.parked_events` counts the stream. To handle a range of events
   again, stop the policy's instances, delete its group, create it from the first event to handle, and start them (see
   [Handling events again](../concepts/policies.md#handling-events-again)). A group no policy uses any more
   (a renamed or removed policy) is deleted by hand.
@@ -133,7 +136,7 @@ app.MapHealthChecks("/health") |> ignore
 | counter `rosetta.projection.faults` | increases |
 | health check `rosetta-policies` | Unhealthy (a Policy Faulted) |
 | gauge `rosetta.policies.unhealthy` | sum > 0 |
-| counter `rosetta.policy.parked` | increases: a reaction didn't happen (see the Error log), replay once fixed |
+| gauge `rosetta.policy.parked_events` | > 0: a reaction didn't happen (see the Error log); it stays until they're replayed |
 | counter `rosetta.commands` with `rosetta.outcome=failed` | rate > 0 (rejections are `rejected`, not failures) |
 | counter `rosetta.outbox.published` | `rosetta.outcome` = `published` flat while `rosetta.outbox.events` grows (the publisher is stuck); any `undecodable` (an event its union can't be read back as: see the Critical log) |
 

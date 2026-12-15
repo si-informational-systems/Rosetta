@@ -33,6 +33,13 @@ type PolicyOutcome =
     /// It failed every attempt, or can't be read: parked, so it can be replayed once fixed
     | Parked of error: exn
 
+/// What a replay of a policy's parked events went through
+type ParkedReplay =
+    { /// The parked events handed to the handlers
+      Replayed: int64
+      /// Of them, the ones parked again: a handler still fails on them, or they still can't be read
+      ParkedAgain: int64 }
+
 /// A policy's connection to its stream (infrastructure: SI.Rosetta.Policies.KurrentDB implements it)
 type IPolicySubscription<'TEvents when 'TEvents :> IAggregateEvents> =
     /// Subscribes (creating what the store needs, the first time), calls subscribed once the store confirms it, then hands
@@ -42,9 +49,15 @@ type IPolicySubscription<'TEvents when 'TEvents :> IAggregateEvents> =
     abstract member RunAsync:
         handle: (PolicyDelivery<'TEvents> -> Task<PolicyOutcome>) * subscribed: (unit -> unit) * cancellationToken: CancellationToken -> Task
 
-    /// Asks the store to deliver the events it parked for the policy again, after the ones it's on. Answers how many
-    /// were parked, or None when there's nothing to replay from yet (the policy has never subscribed)
-    abstract member ReplayParkedAsync: cancellationToken: CancellationToken -> Task<int64 option>
+    /// Hands the events parked for the policy, up to the last one parked when it's called, to handle, one at a time, and
+    /// takes each out of the parked events only once handle has answered; one handle parks again is parked anew first.
+    /// So a crash, or the store restarting, never loses one: at worst it's handled again. One handle didn't answer (the
+    /// application stopped) stays parked. None when there's nothing to replay from yet (the policy has never subscribed)
+    abstract member ReplayParkedAsync:
+        handle: (PolicyDelivery<'TEvents> -> Task<PolicyOutcome>) * cancellationToken: CancellationToken -> Task<ParkedReplay option>
+
+    /// How many events are parked for the policy in the store now, by any instance; 0 before it has parked any
+    abstract member ParkedCountAsync: cancellationToken: CancellationToken -> Task<int64>
 
 /// Creates each policy's subscription (infrastructure)
 type IPolicySubscriptionFactory =

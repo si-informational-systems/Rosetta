@@ -25,7 +25,7 @@ For a specific question, start from: [Recipes](guides/recipes.md) (how do I…),
 Paste into the application's `CLAUDE.md` / `AGENTS.md`, adjusting the version:
 
 ```markdown
-## Rosetta (SI.Rosetta.* 1.41)
+## Rosetta (SI.Rosetta.* 1.42)
 
 This app's domain and read models are built on Rosetta (F# DDD + Event Sourcing + CQRS projections).
 Docs: https://si-informational-systems.github.io/Rosetta/ — fetch /llms-full.txt for the whole reference
@@ -83,13 +83,15 @@ Breaking one of these compiles fine and fails at runtime, or corrupts data later
     `UsePolicies<KurrentDB>`.
 16. Handlers are idempotent: when one throws, the event is handled again by every handler, from the first, and an event
     can be delivered again or replayed. Every command they send is idempotent, with ids derived from the event; a bus
-    message gets `origin.CommandId index` as its id.
+    message gets `origin.CommandId key` as its id, key being the Aggregate it goes to (`CommandId index` only when the
+    event alone decides the commands, never for a list from a query).
 17. A policy never depends on the order of events: retried, redelivered and replayed parked events come late, and
     several instances share its group.
 18. A policy reacts from the moment its group is created, not to history; renaming a policy creates a new group (keep
-    the old one with `Group = "OldName"`). An event that fails every retry is parked: replay it once fixed (KurrentDB's
-    *Replay Parked Messages*, or `ReplayParkedMessagesToStreamAsync`), or set `ReplayParkedOnStart = true` on its
-    `[<ReactsTo>]` so the deployment of the fix replays them.
+    the old one with `Group = "OldName"`). An event that fails every retry is parked: set `ReplayParkedOnStart = true`
+    on its `[<ReactsTo>]` so the deployment of the fix replays them, and restart to replay by hand. Never KurrentDB's
+    *Replay Parked Messages*: it empties the parked stream first, so a KurrentDB restart loses the events. Alert on
+    the gauge `rosetta.policy.parked_events`, not on KurrentDB's parked count.
 
 **Projections**
 

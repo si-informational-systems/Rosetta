@@ -39,6 +39,7 @@ description: Every configuration key Rosetta reads, with defaults, and every def
 | Failures in a row before Faulted | 5 | `ProjectionRetries.FailuresBeforeFaulted` |
 | A Policy's event retries (one of its handlers threw; every handler runs again), before it's parked | 3, after 1, 2 and 4 s | register a `PolicyRetries` before `UsePolicies` (`Retries`, `InitialDelay`, `MaxDelay`) |
 | Policy resubscription backoff | 1, 2, 4, 8, 16, then 30 s; Faulted from the 5th drop in a row | `PolicyRetries.InitialDelay`, `MaxDelay`, `FailuresBeforeFaulted` |
+| How often a Policy counts its parked events (`rosetta.policy.parked_events`) | 15 s | `PolicyRetries.ParkedCountInterval` |
 | A Policy's persistent subscription group, when Rosetta creates it | from the stream's end (fixed), links resolved, `checkPointLowerBound` 1, KurrentDB's defaults otherwise (message timeout 30 s, 10 retries, round robin) | in KurrentDB, once it exists |
 | Events a Policy holds at a time | 1 | — |
 | A Policy's parked events replayed when the application starts | no | `[<ReactsTo("…", ReplayParkedOnStart = true)>]` |

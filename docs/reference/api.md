@@ -278,7 +278,8 @@ type IPolicyHandler<'TEvents when 'TEvents :> IAggregateEvents> =
 type ReactsTo(stream: string) =                  // required, exactly one
     member Stream: string
     member Group: string with get, set           // the persistent subscription group; null: the policy's name
-    member ReplayParkedOnStart: bool with get, set   // replay the group's parked events once when the application starts; false
+    member ReplayParkedOnStart: bool with get, set   // replay the group's parked events once when the application starts,
+                                                     // each taken out once handled or parked anew; false
 
 type PolicyOrigin =
     { Policy: string                             // the policy's name
@@ -287,7 +288,9 @@ type PolicyOrigin =
       EventId: Guid                              // the stored event's id
       Stream: string                             // the event's own stream (its Aggregate's id)
       Position: uint64 }                         // its position in Stream (event number), from 0
-    member CommandId: index: int -> Guid         // the same for the same policy, handler, event and index
+    member CommandId: key: string -> Guid        // the same for the same policy, handler, event and key (the Aggregate it goes to)
+    member CommandId: index: int -> Guid         // the same for the same policy, handler, event and index; only when the
+                                                 // event alone decides the commands
 ```
 
 `SI.Rosetta.Policies.IAmHandledBy` has the name of the Projections' one: in a file that opens both namespaces, the one
@@ -303,8 +306,9 @@ type PolicyRetries =
     { Retries: int                               // an event's attempts after the first, before it's parked
       InitialDelay: TimeSpan                     // doubled for each retry
       MaxDelay: TimeSpan
-      FailuresBeforeFaulted: int }               // drops in a row
-    static member Default: PolicyRetries         // 3, 1 s, 30 s, 5: an event after 1, 2, 4 s; a drop 1, 2, 4, 8, 16, 30 s
+      FailuresBeforeFaulted: int                 // drops in a row
+      ParkedCountInterval: TimeSpan }            // how often the parked events are counted (PolicyStatus.ParkedNow)
+    static member Default: PolicyRetries         // 3, 1 s, 30 s, 5, 15 s: an event after 1, 2, 4 s; a drop 1, 2, 4, 8, 16, 30 s
     member Delay: attempt: int -> TimeSpan
 
 [<RequireQualifiedAccess>]
@@ -323,6 +327,7 @@ type PolicyStatus =                              // read-only
     member ConsecutiveFailures: int              // drops in a row
     member LastError: string
     member Parked: int64                         // events parked since the application started
+    member ParkedNow: int64                      // events parked in the store now, by any instance, as last counted
     member Since: DateTimeOffset
 ```
 
@@ -332,8 +337,11 @@ Register your own `PolicyRetries` before `UsePolicies` to change them.
 
 `PolicyTypes` (`IsPolicy`, `IsPolicyHandler`, `NameOf`, `EventsTypeOf`, `HandlerTypesOf`, `InfoOf`, `In`,
 `HandlerTypesIn`, `CheckOneGroupEach`) and `PolicyInfo` (`Name`, `Stream`, `Group`, `ReplayParkedOnStart`): what a
-policy type declares. `IPolicySubscription<'TEvents>` (`ReplayParkedAsync(cancellationToken)`: asks the store to
-deliver the group's parked events again, answering how many there were, or `None` before the group exists;
+policy type declares. `IPolicySubscription<'TEvents>` (`ReplayParkedAsync(handle, cancellationToken)`: hands the
+group's parked events, up to the last one parked now, to `handle`, taking each out of the parked events once `handle`
+has answered (parking it anew first when it answers `Parked`), and answers a `ParkedReplay` (`Replayed`,
+`ParkedAgain`), or `None` before the group exists; `ParkedCountAsync(cancellationToken)`: the events parked for the
+policy in the store now;
 `RunAsync(handle, subscribed, cancellationToken)`: delivers `PolicyDelivery`s, `Read` as `PolicyEventRead.Event`, `Unknown` or `Unreadable`, and
 settles each as the `PolicyOutcome` says: `Handled`, `Skipped` or `Parked`) and `IPolicySubscriptionFactory`: another
 event store plugs in there. `PolicyRunner<'TEvents>(policy, handlerTypes, services, subscription, retries, statuses,

@@ -73,7 +73,10 @@ type KurrentDBPolicyTests(databases: Databases) =
     let Stream = sprintf "$ce-%s" Category
     let Policy = { Name = "Recorded"; Stream = Stream; Group = "Recorded"; ReplayParkedOnStart = false }
     let Subscriptions = new KurrentDBPersistentSubscriptionsClient(KurrentDBClientSettings.Create databases.KurrentDBConnectionString)
-    let Retries = { PolicyRetries.Default with Retries = 2; InitialDelay = TimeSpan.FromMilliseconds 10.0; MaxDelay = TimeSpan.FromMilliseconds 50.0 }
+    let Retries =
+        { PolicyRetries.Default with
+            Retries = 2; InitialDelay = TimeSpan.FromMilliseconds 10.0; MaxDelay = TimeSpan.FromMilliseconds 50.0
+            ParkedCountInterval = TimeSpan.FromMilliseconds 100.0 }
 
     let Services =
         ServiceCollection()
@@ -81,12 +84,41 @@ type KurrentDBPolicyTests(databases: Databases) =
             .AddSingleton<ParcelReactions>(Reactions)
             .BuildServiceProvider()
 
-    let Runner () =
-        let subscription =
-            KurrentDBPolicySubscription<ParcelEvents>(
-                databases.KurrentDBClient, Subscriptions, Seq.empty, Policy, NullLogger.Instance)
+    let Subscription () =
+        KurrentDBPolicySubscription<ParcelEvents>(databases.KurrentDBClient, Subscriptions, Seq.empty, Policy, NullLogger.Instance)
+        :> IPolicySubscription<ParcelEvents>
+
+    let RunnerOn (subscription: IPolicySubscription<ParcelEvents>) =
         PolicyRunner<ParcelEvents>(
             Policy, PolicyTypes.HandlerTypesOf typeof<RecordedParcelPolicy>, Services, subscription, Retries, Statuses, NullLogger.Instance)
+
+    let Runner () = RunnerOn (Subscription ())
+
+    /// What a start with ReplayParkedOnStart does before subscribing: the parked events through the runner's handling
+    let Replay (cancellationToken: CancellationToken) =
+        let subscription = Subscription ()
+        let runner = RunnerOn subscription
+        subscription.ReplayParkedAsync((fun delivery -> runner.HandleAsync(delivery, cancellationToken)), cancellationToken)
+
+    let ParkedStream = sprintf "$persistentsubscription-%s::Recorded-parked" Stream
+
+    /// KurrentDB's count of the group's parked events
+    let ParkedCount () =
+        task {
+            let! info = Subscriptions.GetInfoToStreamAsync(Stream, "Recorded")
+            return info.Stats.ParkedMessageCount
+        }
+
+    /// The streams of the events the group's parked stream holds now, in order
+    let ParkedStreams () =
+        task {
+            let read = databases.KurrentDBClient.ReadStreamAsync(Direction.Forwards, ParkedStream, StreamPosition.Start, resolveLinkTos = true)
+            match! read.ReadState with
+            | ReadState.StreamNotFound -> return []
+            | _ ->
+                let! events = read |> FSharp.Control.TaskSeq.toListAsync
+                return events |> List.map (fun e -> e.Event.EventStreamId)
+        }
 
     /// Runs the policy until canceled, once it's subscribed
     let Start (cancellationToken: CancellationToken) =
@@ -120,6 +152,25 @@ type KurrentDBPolicyTests(databases: Databases) =
 
     let HandledFor (id: string) =
         Reactions.Handled |> Seq.filter (fun (_, origin) -> origin.Stream = id) |> Seq.toList
+
+    /// A parcel registered on each stream, which the policy fails on every time, so KurrentDB parks it; then the policy
+    /// stops, as an application does before its next start replays them
+    let Park (ids: string list) =
+        task {
+            for id in ids do Reactions.FailFor.[id] <- true
+            use cancellation = new CancellationTokenSource()
+            let! running = Start cancellation.Token
+            for id in ids do
+                let! _ = Register id "Linus"
+                ()
+            do! Eventually (TimeSpan.FromSeconds 30.0) "KurrentDB holds the parked events" (fun () ->
+                    task {
+                        let! parked = ParkedCount ()
+                        return parked = int64 ids.Length
+                    })
+            cancellation.Cancel()
+            do! running
+        }
 
     interface IDisposable with
         member _.Dispose() =
@@ -180,28 +231,81 @@ type KurrentDBPolicyTests(databases: Databases) =
         }
 
     [<Fact>]
-    member this.``A parked event replayed once its cause is fixed is handled``() =
+    member this.``Parked events replayed once their cause is fixed are handled, and leave the parked events``() =
         task {
-            let id = sprintf "%s-1" Category
-            Reactions.FailFor.[id] <- true
-            use cancellation = new CancellationTokenSource()
-            let! running = Start cancellation.Token
-            let! eventId = Register id "Linus"
-            // In KurrentDB's parked messages, not only counted by the policy: it parks the event after counting it
-            do! Eventually (TimeSpan.FromSeconds 30.0) "KurrentDB holds the parked event" (fun () ->
-                    task {
-                        let! info = Subscriptions.GetInfoToStreamAsync(Stream, "Recorded")
-                        return info.Stats.ParkedMessageCount = 1L
-                    })
+            let first = sprintf "%s-1" Category
+            let second = sprintf "%s-2" Category
+            do! Park [ first; second ]
 
-            Reactions.FailFor.TryRemove id |> ignore
-            do! Subscriptions.ReplayParkedMessagesToStreamAsync(Stream, "Recorded")
+            Reactions.FailFor.Clear()
+            let! replay = Replay CancellationToken.None
 
-            do! Eventually (TimeSpan.FromSeconds 30.0) "the replayed event is handled" (fun () ->
-                    task { return not (List.isEmpty (HandledFor id)) })
-            Assert.Equal(eventId, (snd (List.exactlyOne (HandledFor id))).EventId)
-            cancellation.Cancel()
-            do! running
+            Assert.Equal(Some { Replayed = 2L; ParkedAgain = 0L }, replay)
+            Assert.Equal(1, List.length (HandledFor first))
+            Assert.Equal(1, List.length (HandledFor second))
+            let! parked = ParkedStreams ()
+            Assert.Empty(parked)
+            let! count = Subscription().ParkedCountAsync(CancellationToken.None)
+            Assert.Equal(0L, count)
+        }
+
+    [<Fact>]
+    member this.``A replayed event that still fails is parked anew, and the others leave the parked events``() =
+        task {
+            let fixedOne = sprintf "%s-1" Category
+            let stillFailing = sprintf "%s-2" Category
+            do! Park [ fixedOne; stillFailing ]
+
+            Reactions.FailFor.TryRemove fixedOne |> ignore
+            let! replay = Replay CancellationToken.None
+
+            Assert.Equal(Some { Replayed = 2L; ParkedAgain = 1L }, replay)
+            Assert.Equal(1, List.length (HandledFor fixedOne))
+            Assert.Empty(HandledFor stillFailing)
+            let! parked = ParkedStreams ()
+            Assert.Equal<string list>([ stillFailing ], parked)
+            let! count = Subscription().ParkedCountAsync(CancellationToken.None)
+            Assert.Equal(1L, count)
+
+            // Fixed too: the next replay handles it
+            Reactions.FailFor.Clear()
+            let! again = Replay CancellationToken.None
+            Assert.Equal(Some { Replayed = 1L; ParkedAgain = 0L }, again)
+            Assert.Equal(1, List.length (HandledFor stillFailing))
+        }
+
+    [<Fact>]
+    member this.``A replay stopped on an event leaves it and the ones after it parked``() =
+        task {
+            let first = sprintf "%s-1" Category
+            let second = sprintf "%s-2" Category
+            do! Park [ first; second ]
+            Reactions.FailFor.Clear()
+            let attemptsBefore = Reactions.Attempts.Count
+            Reactions.Release <- TaskCompletionSource()
+
+            // The application stops while the replay's handler works on the first: it isn't handled
+            use stopping = new CancellationTokenSource()
+            let replaying = Replay stopping.Token
+            do! Eventually (TimeSpan.FromSeconds 30.0) "the handler has the first parked event" (fun () ->
+                    task { return Reactions.Attempts.Count > attemptsBefore })
+            stopping.Cancel()
+            Reactions.Release.SetException(OperationCanceledException "stopping")
+            let! stopped = Record.ExceptionAsync(fun () -> replaying :> Task)
+            Assert.IsAssignableFrom<OperationCanceledException>(stopped) |> ignore
+
+            Assert.Empty(HandledFor first)
+            let! parked = ParkedStreams ()
+            Assert.Equal<string list>([ first; second ], parked)
+            let! count = Subscription().ParkedCountAsync(CancellationToken.None)
+            Assert.Equal(2L, count)
+
+            // The next start replays both
+            Reactions.Release <- null
+            let! replay = Replay CancellationToken.None
+            Assert.Equal(Some { Replayed = 2L; ParkedAgain = 0L }, replay)
+            Assert.Equal(1, List.length (HandledFor first))
+            Assert.Equal(1, List.length (HandledFor second))
         }
 
     [<Fact>]
@@ -230,6 +334,10 @@ type KurrentDBPolicyTests(databases: Databases) =
                         let! info = Subscriptions.GetInfoToStreamAsync("$ce-ReplayedParcels", "ReplayedParcel")
                         return info.Stats.ParkedMessageCount = 1L
                     })
+            let ParkedNow (host: IHost) =
+                host.Services.GetRequiredService<PolicyStatuses>().TryFind "ReplayedParcel" |> Option.map (fun status -> status.ParkedNow)
+            do! Eventually (TimeSpan.FromSeconds 30.0) "the policy counts the parked event" (fun () ->
+                    task { return ParkedNow first = Some 1L })
             do! first.StopAsync()
             Assert.Empty(HandledFor id)
 
@@ -241,6 +349,8 @@ type KurrentDBPolicyTests(databases: Databases) =
             do! Eventually (TimeSpan.FromSeconds 30.0) "the parked event is handled" (fun () ->
                     task { return not (List.isEmpty (HandledFor id)) })
             Assert.Equal(eventId, (snd (List.exactlyOne (HandledFor id))).EventId)
+            do! Eventually (TimeSpan.FromSeconds 30.0) "the policy counts nothing parked" (fun () ->
+                    task { return ParkedNow second = Some 0L })
             do! second.StopAsync()
         }
 

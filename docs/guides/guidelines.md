@@ -91,7 +91,8 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
   every retry (with the handlers before it), delivery and replay. Copy what it needs into the event rather than querying
   a read model that may lag.
 - **Make its handlers idempotent, and their commands too, with ids from the event** (`Vouchers-42` for
-  `Reservations-42`); give bus messages `origin.CommandId index` as their id. Delivery is at least once.
+  `Reservations-42`); give bus messages `origin.CommandId key` as their id, key being the Aggregate the command goes to
+  (a list from a query can change between deliveries, so never its index). Delivery is at least once.
 - **One reaction per handler**, when a Policy does several things: a handler that fails makes the ones before it run
   again, so keep each one cheap to repeat.
 - **Never depend on order.** Retried, redelivered and replayed events come late, and instances react side by side;
@@ -100,9 +101,10 @@ The rules Rosetta's design assumes, and the lessons of the applications built on
   reaction get it once, from a migration, or by starting its group earlier.
 - **In the handler, a `DomainException` is an outcome**: log it, don't throw it, or the event is retried and parked for
   a rule that will say no again.
-- **Watch the parked events**: alert on `rosetta.policy.parked`, find the cause in the Error log, fix it, then replay
-  them from KurrentDB, or let `ReplayParkedOnStart = true` replay them as the fix is deployed. A parked event is a
-  reaction that didn't happen.
+- **Watch the parked events**: alert on the gauge `rosetta.policy.parked_events` (> 0 until they're replayed), find the
+  cause in the Error log, fix it, and let `ReplayParkedOnStart = true` replay them as the fix is deployed. Not
+  KurrentDB's *Replay Parked Messages*: it empties the parked stream before the events are handled, so a KurrentDB
+  restart loses them. A parked event is a reaction that didn't happen.
 - **Rename a policy with its group**: `[<ReactsTo("…", Group = "OldName")>]`, or the new name starts a new group from
   the stream's end.
 

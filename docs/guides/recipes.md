@@ -143,7 +143,8 @@ with :? DomainException as rejected ->
 1. A `{Name}Policy` inheriting `Policy<{X}Events>`, with `[<ReactsTo("$ce-{Plural}")>]` and an
    `IAmHandledBy<{Name}PolicyHandler, {X}Events>`.
 2. The `{Name}PolicyHandler`, an `IPolicyHandler<{X}Events>`: it matches the events it reacts to and sends the command
-   to the bus (`bus.SendLocal`, with `origin.CommandId 0` as the message id), or runs it on the Aggregate Handler, with
+   to the bus (`bus.SendLocal`, with `origin.CommandId key` as the message id, key being the Aggregate it goes to), or
+   runs it on the Aggregate Handler, with
    ids derived from the event. See [Handlers](../concepts/policies.md#handlers).
 3. `builder.UsePolicies<KurrentDB>(typeof<VoucherPolicy>.Assembly)` next to the Aggregates, and `AddRosettaPolicies()`
    with the health checks. Register what the handler takes (the bus).

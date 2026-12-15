@@ -205,8 +205,9 @@ Messages are quoted as Rosetta writes them; `{…}` stands for the names in your
 
 **"Policy {Name} PARKED {EventType} {EventId} (…): {Handler} failed on it {Attempts} times. …"**
 : The handler threw every time (the exception is in the log, with each attempt's Warning). Fix the cause, then replay the
-  parked events (KurrentDB's *Replay Parked Messages* on the group, or `ReplayParkedMessagesToStreamAsync`). A
-  `DomainException` from a command is better handled in the handler, as an outcome.
+  parked events: restart the application with `ReplayParkedOnStart = true` on the Policy (not KurrentDB's *Replay
+  Parked Messages*, which loses them if KurrentDB restarts before they're handled). A `DomainException` from a command
+  is better handled in the handler, as an outcome.
 
 **"Policy {Name} PARKED {EventType} {EventId} (…): it can't be read as {EventsType}. …"**
 : The event's data doesn't fit its record, or an upcaster threw. Fix the record or add an upcaster, then replay it.
@@ -214,8 +215,8 @@ Messages are quoted as Rosetta writes them; `{…}` stands for the names in your
 **The same command is sent twice**
 : Delivery is at least once: an event is handled again when a later handler of the Policy failed, when the application
   stopped before acknowledging it, when KurrentDB restarted before its checkpoint, or when its retries outlasted the
-  group's 30 s message timeout. Make the handler and the command idempotent, and dedupe messages on
-  `origin.CommandId index`.
+  group's 30 s message timeout, or when it was replayed. Make the handler and the command idempotent, and dedupe
+  messages on `origin.CommandId key`.
 
 **"Policy {Name} on stream {Stream} DROPPED. …"** / **"… is FAULTED: …"**
 : KurrentDB is unreachable, or the group was deleted (it's created again, from the stream's end). It retries on its own.

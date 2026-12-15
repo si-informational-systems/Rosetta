@@ -5,7 +5,7 @@ description: Every SI.Rosetta package, what it contains and what it depends on.
 
 # Packages
 
-All packages target `net11.0` and share one version (1.41 at the time of writing). FSharp.Core comes from the SDK.
+All packages target `net11.0` and share one version (1.42 at the time of writing). FSharp.Core comes from the SDK.
 
 ```mermaid
 graph TD

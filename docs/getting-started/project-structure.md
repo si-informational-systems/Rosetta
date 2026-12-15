@@ -103,7 +103,7 @@ Applications built on Rosetta write the same few helpers. They're short; see [Re
   outlasted the handler's immediate retries) is retried with a fresh handler, after a longer pause.
 - An `IOutboxPublisher` that sends one recorded event to the broker, registered with `UseOutboxPublisher` (Rosetta runs
   it in order, with retries and a lease).
-- A helper for Policy Handlers that puts a command on the bus (`bus.SendLocal`, with `origin.CommandId index` as the
-  message id).
+- A helper for Policy Handlers that puts a command on the bus (`bus.SendLocal`, with `origin.CommandId key` as the
+  message id, key being the Aggregate the command goes to).
 - Projection helpers: `ChangeAsync` (load, change, store; fail when missing).
 - Test fixtures: `Both events` for "produced and published", a `{Aggregate}Data.fs` with default commands and events.

@@ -602,8 +602,9 @@ and VoucherPolicyHandler(bus: IBus, settings: VoucherSettings) =
                 match event with
                 | ReservationEvents.Made made when made.Guests >= settings.MinimumGuests ->
                     let headers = Dictionary<string, string>()
-                    headers.[Headers.MessageId] <- string (origin.CommandId 0)   // the same every time the event is handled again
-                    do! bus.SendLocal(VoucherCommands.Issue { Id = made.Id.Replace("Reservations-", "Vouchers-"); Reservation = made.Id; Email = made.Email }, headers)
+                    let voucherId = made.Id.Replace("Reservations-", "Vouchers-")
+                    headers.[Headers.MessageId] <- string (origin.CommandId voucherId)   // the same every time the event is handled again
+                    do! bus.SendLocal(VoucherCommands.Issue { Id = voucherId; Reservation = made.Id; Email = made.Email }, headers)
                 | _ -> ()
             }
 
@@ -614,7 +615,7 @@ builder.Services.AddHealthChecks().AddRosettaPolicies() |> ignore
 - A handler does the whole reaction: sends a command to a bus, runs it on an Aggregate Handler (take `IVoucherAggregateHandler` instead of the bus), calls a service. Handlers are resolved from DI for each event, as transients, so each takes what it needs; several run in the order the Policy declares them.
 - Each Policy reads its stream through a **KurrentDB persistent subscription group**, named after it (`Voucher`), which Rosetta creates the first time, **from the stream's end**: a Policy reacts to the events stored from then on, not to the history before it. KurrentDB keeps its position, so an event that isn't acknowledged (the application stopped or crashed on it) is delivered again.
 - The event is acknowledged once all its handlers have returned. When one throws, the event is handled again by every handler, from the first, after 1, 2 and 4 s (`PolicyRetries`), then **parked**: logged as an Error, counted in `rosetta.policy.parked`, and kept by KurrentDB until it's replayed (*Replay Parked Messages* on the group, or `ReplayParkedMessagesToStreamAsync`). The Policy goes on with the next event, so a parked event is passed by the ones after it.
-- `[<ReactsTo("…", ReplayParkedOnStart = true)>]` replays the group's parked events once each time the application starts, before the Policy subscribes: deploying a fix restarts the application, so the events the bug parked are handled by the fixed handlers, and a bug still there just parks them again (and alerts again). With several instances each asks, so an event may come twice: handlers are idempotent anyway.
+- `[<ReactsTo("…", ReplayParkedOnStart = true)>]` replays the group's parked events once each time the application starts, before the Policy subscribes: deploying a fix restarts the application, so the events the bug parked are handled by the fixed handlers. Rosetta reads the parked stream itself and takes each event out only once it's handled, or parked anew, so a crash or a KurrentDB restart during the replay loses none. Not KurrentDB's *Replay Parked Messages*: it empties the parked stream before the events are handled.
 - An event the Policy's DU has no case for is skipped. Delivery is at least once and the order isn't strict, so handlers and their commands are idempotent, with ids from the event.
 - A dropped subscription subscribes again, waiting longer each time; the `rosetta-policies` health check reports each Policy Running, Retrying or Faulted.
 - Test them with the **Policies Test Kit**: `do! this.Given(event)`, then assert on the fakes the handler was given (a fake bus).
@@ -661,6 +662,7 @@ and PersonProjectionHandler(store: INoSqlStore) =
 ```
 
 - A Projection can be handled by several Handlers - add one `IAmHandledBy<…>` per Handler. They run in the order the Projection declares them.
+- **Upgrading from 1.41**: a Policy's `ReplayParkedOnStart` no longer asks KurrentDB to replay (which empties the parked stream before the events are handled, so a KurrentDB restart lost them): Rosetta replays them itself, taking each out of the parked stream once handled or parked anew. KurrentDB's own parked count doesn't see that, so alert on the new gauge `rosetta.policy.parked_events` instead. `PolicyRetries` has a new field, `ParkedCountInterval` (15 s by default): a `PolicyRetries` built without `with` needs it. `IPolicySubscription.ReplayParkedAsync` takes the handling (`handle`) and answers a `ParkedReplay`, and `ParkedCountAsync` is new: only another event store's implementation is concerned. `PolicyOrigin.CommandId(key)` is new: use it rather than `CommandId(index)` when the commands come from a query.
 - **Upgrading from 1.40**: an F# Projection with several Handlers ran them last declared first before 1.41 (the order .NET lists the interfaces the F# compiler emitted), not in declaration order as documented. They now run in declaration order: if a Handler relied on reading what one declared after it wrote in the same event, swap their declarations to keep the old order. Single-Handler and C# Projections run as before.
 - The Projection type is only a declaration: Rosetta reads its attributes and `IAmHandledBy<…>`, and never creates it. Its dependencies go in its Handlers, which are resolved from DI as transient services and can take any registered service. An effect after projecting (a message) is a Handler too; a command in reaction to an event is a [Policy](#-policies).
 - `IAmHandledBy<Handler, Events>` must name the Projection's own events DU: a Handler of another DU doesn't compile (FS0366 "No implementation was given for 'abstract IProjectionOf.EventsType…'" on that line).
@@ -1030,6 +1032,7 @@ A command's trace (its trace and span ids) is stored in the metadata of the even
 | `rosetta.policy.resubscriptions` | `{resubscription}` | `rosetta.policy` |
 | `rosetta.policy.faults` | `{fault}` | `rosetta.policy` |
 | `rosetta.policy.replays` | `{replay}` | `rosetta.policy`, `rosetta.outcome` (`replayed`, `failed`) |
+| `rosetta.policy.parked_events` (gauge) | `{event}` | `rosetta.policy`: the events parked for it now, by any instance, until they're replayed |
 | `rosetta.policies.unhealthy` (gauge) | `{policy}` | `rosetta.policy`, `rosetta.state`: 1 per Faulted Policy, 0 for the others |
 
 **Logs** still go through `ILogger`, configured by your application as before. With OpenTelemetry logging (`builder.Logging.AddOpenTelemetry(…)`), every entry written during a command or a projection also carries its trace and span ids.
@@ -1302,7 +1305,7 @@ The page's tables list the RavenDB documents (database `TEST.ROSETTA`), which yo
 - **A Policy for every "when this happens, do that"**, in the domain service; not in a Projection Handler.
 - **Policy Handlers are idempotent**: a failing handler makes every handler of the Policy run again, from the first, and delivery is at least once. Their commands are idempotent too, with ids derived from the event.
 - **Never depend on order**: retried, redelivered and replayed events come late.
-- **Watch the parked events** (`rosetta.policy.parked`), and replay them once their cause is fixed.
+- **Watch the parked events** (the gauge `rosetta.policy.parked_events`), and replay them once their cause is fixed (`ReplayParkedOnStart`).
 
 **Projections**
 
